@@ -549,7 +549,8 @@ KiArm64SvcVectorCommon:
     ldr x13, [sp, #ARM64_EARLY_STATE_SPSR]
 .Lsvc_debug_saved:
     tbnz x13, #7, .Lsvc_keep_irq_masked
-    msr daifclr, #0x3
+    /* DIAG (LiberNT#106): unmask SError with IRQ/FIQ so an external abort is taken next to the access that raised it */
+    msr daifclr, #0x7
 .Lsvc_keep_irq_masked:
     isb
 
@@ -667,7 +668,8 @@ KiArm64UserServiceEntry:
     bl KiArm64SaveUserDebugState
     ldr w9, [sp, #TfSpsr]
     tbnz x9, #7, .Luser_service_irq_masked
-    msr daifclr, #0x3
+    /* DIAG (LiberNT#106): unmask SError with IRQ/FIQ so an external abort is taken next to the access that raised it */
+    msr daifclr, #0x7
 .Luser_service_irq_masked:
     mov x0, sp
     bl KiArm64UserServiceDispatch
