@@ -11812,6 +11812,11 @@ DxgkpAccessDeviceSpace(
             return STATUS_SUCCESS;
 
         case DXGK_WHICHSPACE_MCH:
+            /* The host bridge is bus 0 device 0 of a PCI hierarchy; an adapter
+             * that is not on PCI has none, and on the Raspberry Pi 5 reading
+             * that location raises an SError (LiberNT/LiberNT#106). */
+            if (!Adapter->PciBusInterfaceValid)
+                return STATUS_UNSUCCESSFUL;
             *Bytes = Write ? HalSetBusDataByOffset(PCIConfiguration, 0, 0, Buffer, Offset, Length)
                            : HalGetBusDataByOffset(PCIConfiguration, 0, 0, Buffer, Offset, Length);
             return STATUS_SUCCESS;
