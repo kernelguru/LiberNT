@@ -119,9 +119,10 @@ jobs:
         [ "clang" = "clang" ] && FLAGS="$FLAGS --clang"
         [ "clang" = "gcc" ] && FLAGS="$FLAGS --gcc"
         [ -n "profile_raspberry" ] && FLAGS="$FLAGS -DLNTCONFIG_PROFILE=profile_raspberry"
-        [ "clang" = "clang" ] && case "arm64" in amd64|arm64) FLAGS="$FLAGS -DMESA_SOFTGPU_D3D=ON" ;; esac
+        # The gallium variant takes the software D3D driver (softgpud3d) from the release payload: its ARM64X link fails when it is built from source
+        [ "${{matrix.variant}}" != "gallium" ] && FLAGS="$FLAGS -DMESA_SOFTGPU_D3D=ON"
         # Variant "gallium": build Mesa from source so rpi5vc4d3d.dll (the D3D user-mode half of rpi5vc4) is in the image
-        [ "${{matrix.variant}}" = "gallium" ] && FLAGS="$FLAGS -DMESA_GALLIUM_FROM_SOURCE=ON"
+        [ "${{matrix.variant}}" = "gallium" ] && FLAGS="$FLAGS -DMESA_GALLIUM_FROM_SOURCE=ON -DMESA_LLVMPIPE_FROM_SOURCE=OFF"
         [ "$BUILD_TYPE" = "release" ] && case "arm64" in i386|amd64) FLAGS="$FLAGS -DBOOTLOADER_WIM_RAMDISK=ON" ;; esac
         [ "$BUILD_TYPE" = "release" ] && FLAGS="$FLAGS -DENABLE_LNTWEB=ON"
         FLAGS="$FLAGS -DBOOTLOADER_DEBUG_PORT=FILE"
@@ -145,6 +146,7 @@ jobs:
         [ "$LIVE_CD" = "true" ] && [ "$BUILD_TYPE" != "debug" ] && TARGETS=liberntiso
         [ "arm64" = "i386" ] && [ "$BUILD_TYPE" != "debug" ] && TARGETS="$TARGETS liberntimg"
         echo "IMAGE_TARGETS=$TARGETS" >> "$GITHUB_ENV"
+        ninja -C ${{steps.configure.outputs.outdir}} $TARGETS -k0
 
     - name: Print ccache statistics
       if: ${{ always() && steps.ccache_restore.outcome == 'success' }}
