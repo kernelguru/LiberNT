@@ -359,6 +359,9 @@ Rpi5V3dMmuProgramPageTableBounded(
             (ULONG)(PageTablePhysical.QuadPart >> V3D_MMU_PAGE_SHIFT);
     if (!Flushed)
     {
+        DbgPrint("RPI5VC4: DIAG MMU program failed: want 0x%08lx hw 0x%08lx active %p\n",
+                 (ULONG)(PageTablePhysical.QuadPart >> V3D_MMU_PAGE_SHIFT),
+                 HardwarePageTable, DeviceExtension->V3dActiveProcess);
         /* The hardware and cached software owner can no longer be assumed
          * to agree.  Force the next submission through a full rebind. */
         DeviceExtension->V3dActivePageTablePhys.QuadPart = 0;

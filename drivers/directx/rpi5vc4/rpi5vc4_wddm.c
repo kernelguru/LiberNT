@@ -19,6 +19,18 @@
 #define NDEBUG
 #include <libernt/debug.h>
 
+/*
+ * Pi 5 boot diagnosis (LiberNT/LiberNT#106): log the V3D address-space state
+ * when a GPU process is destroyed, and keep its page table instead of freeing
+ * it, to test whether that free triggers the SError seen at desktop start.
+ */
+#ifndef RPI5VC4_DIAG_DESTROY_PROCESS
+#define RPI5VC4_DIAG_DESTROY_PROCESS 1
+#endif
+#ifndef RPI5VC4_DIAG_KEEP_PROCESS_PT
+#define RPI5VC4_DIAG_KEEP_PROCESS_PT 1
+#endif
+
 C_ASSERT(RPI5VC4_V3D_OVERFLOW_CHUNK_COUNT <= sizeof(ULONG) * 8);
 C_ASSERT((RPI5VC4_V3D_OVERFLOW_SIZE %
           RPI5VC4_V3D_OVERFLOW_CHUNK_SIZE) == 0);
@@ -2049,6 +2061,11 @@ Rpi5Vc4DdiCreateProcess(
     Process->hDxgkProcess = CreateProcess->hDxgkProcess;
     Process->V3dPageTablePhys = MmGetPhysicalAddress(Process->V3dPageTable);
     CreateProcess->hKmdProcess = (HANDLE)Process;
+#if RPI5VC4_DIAG_DESTROY_PROCESS
+    DbgPrint("RPI5VC4: DIAG CreateProcess %p pt va %p phys 0x%I64x\n",
+             Process, Process->V3dPageTable,
+             Process->V3dPageTablePhys.QuadPart);
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -2068,6 +2085,9 @@ Rpi5Vc4DdiDestroyProcess(
     BOOLEAN SmsOk = TRUE;
     BOOLEAN MmuOk = TRUE;
     ULONG HardwarePageTable = 0;
+#if RPI5VC4_DIAG_DESTROY_PROCESS
+    BOOLEAN WasActive = FALSE;
+#endif
 
     if (Process == NULL)
         return STATUS_SUCCESS;
@@ -2095,6 +2115,9 @@ Rpi5Vc4DdiDestroyProcess(
         }
     }
 
+#if RPI5VC4_DIAG_DESTROY_PROCESS
+    WasActive = (DeviceExtension->V3dActiveProcess == Process);
+#endif
     if (DeviceExtension->V3dActiveProcess == Process)
     {
         if (InterlockedCompareExchange(
@@ -2167,16 +2190,53 @@ Rpi5Vc4DdiDestroyProcess(
     }
     KeReleaseSpinLock(&DeviceExtension->DmaLock, OldIrql);
 
+#if RPI5VC4_DIAG_DESTROY_PROCESS
+    {
+        ULONG SmsState = 0xFFFFFFFFu;
+        ULONG HwPt = 0xFFFFFFFFu;
+
+        /* The SMS block stays powered; the hub is read only while V3D is on,
+         * since reading it powered off would itself raise an SError. */
+        if (DeviceExtension->V3dSmsBase != NULL)
+        {
+            SmsState = READ_REGISTER_ULONG(
+                (PULONG)((PUCHAR)DeviceExtension->V3dSmsBase + V3D_SMS_TEE_CS));
+        }
+        if (DeviceExtension->V3dHubBase != NULL &&
+            SmsState != 0xFFFFFFFFu &&
+            (SmsState & V3D_SMS_STATE_MASK) == V3D_SMS_STATE_IDLE)
+        {
+            HwPt = READ_REGISTER_ULONG(
+                (PULONG)((PUCHAR)DeviceExtension->V3dHubBase + V3D_MMU_PT_PA_BASE));
+        }
+        DbgPrint("RPI5VC4: DIAG DestroyProcess %p wasActive=%u ready=%u sms=0x%08lx "
+                 "hwPt=0x%08lx procPt=0x%08lx adapterPt=0x%08lx activePt=0x%I64x\n",
+                 Process, WasActive, DeviceExtension->V3dReady, SmsState, HwPt,
+                 (ULONG)(Process->V3dPageTablePhys.QuadPart >> V3D_MMU_PAGE_SHIFT),
+                 (ULONG)(DeviceExtension->V3dPageTablePhys.QuadPart >> V3D_MMU_PAGE_SHIFT),
+                 DeviceExtension->V3dActivePageTablePhys.QuadPart);
+    }
+#endif
+
     __dsb(_ARM64_BARRIER_SY);
     KeMemoryBarrier();
     Process->Magic = 0;
     Process->Adapter = NULL;
+#if RPI5VC4_DIAG_KEEP_PROCESS_PT
+    if (Process->V3dPageTable != NULL)
+    {
+        /* Test build: the table is kept (4 MB per destroyed process). */
+        DbgPrint("RPI5VC4: DIAG keeping page table %p of process %p\n",
+                 Process->V3dPageTable, Process);
+    }
+#else
     if (Process->V3dPageTable != NULL)
     {
         MmFreeContiguousMemorySpecifyCache(Process->V3dPageTable,
                                            RPI5VC4_V3D_PT_SIZE,
                                            MmWriteCombined);
     }
+#endif
     __dsb(_ARM64_BARRIER_SY);
     KeMemoryBarrier();
     Process->V3dPageTable = NULL;

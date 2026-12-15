@@ -4,7 +4,7 @@ name: Pi 5 debug build
 # to resolve the crash addresses of a boot log.
 on:
   push:
-    branches: [pi5-debug]
+    branches: [pi5-debug, pi5-diag]
   workflow_dispatch:
 
 concurrency:
