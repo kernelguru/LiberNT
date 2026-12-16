@@ -186,7 +186,8 @@ Rpi5HvsBuildPlane(
 
 /* Bring-up diagnostics removed; retained as a no-op so the call sites and the
  * real error prints around them stay intact. */
-#define RPI5_HVS_DIAG(Dev, ...) ((void)(Dev))
+/* DIAG (Pi 5 HVS flip failure): print the bring-up diagnostics again. */
+#define RPI5_HVS_DIAG(Dev, ...) ((void)(Dev), DbgPrint(__VA_ARGS__))
 
 BOOLEAN
 Rpi5HvsColdStartChannel(

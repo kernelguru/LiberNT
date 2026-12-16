@@ -2615,13 +2615,22 @@ DwmD3dInitialize(LONG Width, LONG Height)
         if (State.Active)
             return DWM_GPU_INITIALIZE_READY;
         if (Width <= 0 || Height <= 0)
+        {
+            DwmGpuLog("DWM: DIAG init failed: no output size\n");
             return DWM_GPU_INITIALIZE_FAILED;
+        }
         if (!DwmD3dPrepare())
+        {
+            DwmGpuLog("DWM: DIAG init failed: DwmD3dPrepare\n");
             return DWM_GPU_INITIALIZE_FAILED;
+        }
         if (DwmD3dPreparing())
             return DWM_GPU_INITIALIZE_PENDING;
         if (DwmGpuPrepareStarted(&State.Prepare) && !FinishPrepare())
+        {
+            DwmGpuLog("DWM: DIAG init failed: FinishPrepare\n");
             return DWM_GPU_INITIALIZE_FAILED;
+        }
         assert(State.Device != NULL && State.PreparedAdapter != NULL && State.Window != NULL);
         LUID PrimaryAdapter;
         BOOL PrimaryKnown = QueryPrimaryOutputAdapter(&PrimaryAdapter);
@@ -2651,6 +2660,7 @@ DwmD3dInitialize(LONG Width, LONG Height)
     if (!SetPropW(State.Window, DWM_PROP_GPU_OUTPUT, (HANDLE)1) ||
         (LONG)NtUserCallOneParam((DWORD_PTR)&Output, DWM_ROUTINE_SETGPUOUTPUT) < 0)
     {
+        DwmGpuLog("DWM: DIAG init failed: SETGPUOUTPUT\n");
         DwmD3dShutdown();
         return DWM_GPU_INITIALIZE_OUTPUT_FAILED;
     }
@@ -2658,12 +2668,15 @@ DwmD3dInitialize(LONG Width, LONG Height)
     if (!SetWindowPos(State.Window, HWND_TOPMOST, Primary.left, Primary.top, OutputWidth, OutputHeight,
         SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW))
     {
+        DwmGpuLog("DWM: DIAG init failed: SetWindowPos\n");
         DwmD3dShutdown();
         return DWM_GPU_INITIALIZE_OUTPUT_FAILED;
     }
     IDXGIAdapter1 *Adapter = State.PreparedAdapter;
     State.PreparedAdapter = NULL;
     BOOL Success = CreateSwapChain(Adapter);
+    if (!Success)
+        DwmGpuLog("DWM: DIAG init failed: CreateSwapChain\n");
     if (Success)
     {
         SetNativeTraceProvider(Adapter);
@@ -2675,6 +2688,8 @@ DwmD3dInitialize(LONG Width, LONG Height)
             State.OverlayChain = NULL;
         CreateExtraOutputs(Adapter, Layout);
         Success = BindOutput();
+        if (!Success)
+            DwmGpuLog("DWM: DIAG init failed: BindOutput\n");
     }
     Release(Adapter);
     if (!Success)
