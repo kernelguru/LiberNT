@@ -39,6 +39,12 @@
 #define RPI5_HVS_STATUS_C               0x44    /* SCALER6_DISP0_STATUS */
 #define RPI5_HVS_ACTIVE_DL_C            0x48    /* SCALER6_DISP0_DL */
 #define RPI5_HVS_LPTRS_D                0x110   /* SCALER6D_DISP0_LPTRS (D-step) */
+/* C-step DISP1/DISP2 (0x20 stride after DISP0, STATUS at +8, DL at +0xc).
+ * The firmware scans the second HDMI port through one of these. */
+#define RPI5_HVS_LPTRS_C1               0x5c
+#define RPI5_HVS_LPTRS_C2               0x7c
+#define RPI5_HVS_STATUS_FOR(Lptrs)      ((Lptrs) == RPI5_HVS_LPTRS_D ? RPI5_HVS_STATUS_D : (Lptrs) + 8)
+#define RPI5_HVS_ACTIVE_DL_FOR(Lptrs)   ((Lptrs) == RPI5_HVS_LPTRS_D ? RPI5_HVS_ACTIVE_DL_D : (Lptrs) + 0xc)
 #define RPI5_HVS_STATUS_D               0x118   /* SCALER6D_DISP0_STATUS */
 #define RPI5_HVS_ACTIVE_DL_D            0x11c   /* SCALER6D_DISP0_DL */
 #define RPI5_HVS_LPTRS_HEAD_MASK        0xfffu  /* HEADE: dword index of list head */
@@ -83,6 +89,7 @@
  * the premultiplied-alpha bit and the fixed alpha property value.
  */
 #define RPI5_HVS_CTL2_ALPHA_PREMULT     (1u << 29)
+#define RPI5_HVS_CTL2_ALPHA_MODE_FIXED  (1u << 30)  /* ALPHA_MODE 31:30 = 1: fixed alpha (firmware's primary plane) */
 #define RPI5_HVS_CTL2_ALPHA_VALUE_SHIFT 4
 #define RPI5_HVS_CTL2_ALPHA_OPAQUE      0xfffu
 
