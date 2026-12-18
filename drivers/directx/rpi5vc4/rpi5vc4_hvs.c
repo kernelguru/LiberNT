@@ -21,6 +21,12 @@
 #include "rpi5vc4_hvs.h"
 #include "rpi5vc4_crtc.h"
 
+/* DEBUG LOG BUILD (Pi 5 HVS): trace every failing exit, at most 20 times per site. */
+#define RPI5_HVS_TRACE_FAIL() \
+    do { static LONG TraceCount; \
+         if (InterlockedIncrement(&TraceCount) <= 20) \
+             DbgPrint("RPI5VC4: TRACE fail %s line %d\n", __FUNCTION__, __LINE__); } while (0)
+
 /* Map the HVS register block once and cache it (re-entered on every cursor move). */
 static volatile ULONG *
 Rpi5HvsMap(
@@ -32,6 +38,7 @@ Rpi5HvsMap(
     {
         HvsPhys.QuadPart = RPI5_HVS_PHYS;
         DeviceExtension->HvsBase = MmMapIoSpace(HvsPhys, RPI5_HVS_LENGTH, MmNonCached);
+        DbgPrint("RPI5VC4: TRACE HVS map 0x%I64x -> %p\n", HvsPhys.QuadPart, DeviceExtension->HvsBase);
     }
 
     return (volatile ULONG *)DeviceExtension->HvsBase;
@@ -74,14 +81,14 @@ Rpi5HvsClipCursor(
         CursorWidth == 0 ||
         CursorHeight == 0)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     if (CursorX < 0)
     {
         SourceX = (ULONG)-CursorX;
         if (SourceX >= CursorWidth)
-            return FALSE;
+            { RPI5_HVS_TRACE_FAIL(); return FALSE; }
         CursorWidth -= SourceX;
         CursorX = 0;
     }
@@ -90,7 +97,7 @@ Rpi5HvsClipCursor(
     {
         SourceY = (ULONG)-CursorY;
         if (SourceY >= CursorHeight)
-            return FALSE;
+            { RPI5_HVS_TRACE_FAIL(); return FALSE; }
         CursorHeight -= SourceY;
         CursorY = 0;
     }
@@ -98,7 +105,7 @@ Rpi5HvsClipCursor(
     if ((ULONG)CursorX >= DeviceExtension->ScreenWidth ||
         (ULONG)CursorY >= DeviceExtension->ScreenHeight)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     if (CursorWidth > DeviceExtension->ScreenWidth - (ULONG)CursorX)
@@ -107,7 +114,7 @@ Rpi5HvsClipCursor(
         CursorHeight = DeviceExtension->ScreenHeight - (ULONG)CursorY;
 
     if (CursorWidth == 0 || CursorHeight == 0)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     *X = (ULONG)CursorX;
     *Y = (ULONG)CursorY;
@@ -209,16 +216,16 @@ Rpi5HvsColdStartChannel(
         Width > 0x2000 || Height > 0x2000 ||
         DeviceExtension->BytesPerScanLine == 0)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Phys = (ULONGLONG)DeviceExtension->FrameBufferPhysical.QuadPart;
     if (Phys == 0)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     HvsBase = (PVOID)Rpi5HvsMap(DeviceExtension);
     if (HvsBase == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     WRITE_REGISTER_ULONG(
         (PULONG)((PUCHAR)HvsBase + RPI5_HVS_REG_CONTROL),
@@ -245,7 +252,7 @@ Rpi5HvsColdStartChannel(
 
     DlistDwords = Rpi5HvsGetDlistDwords(HvsBase);
     if (DlistDwords < RPI5_HVS_PRIVATE_SLOT_A + Count)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     Dlist = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
     for (Index = 0; Index < Count; ++Index)
@@ -317,7 +324,7 @@ Rpi5HvsSelectHead(
     {
         RPI5_HVS_DIAG(DeviceExtension,
                       "RPI5VC4: HVS disabled (CTRL=%08lx)\n", Control);
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     DlistDwords = Rpi5HvsGetDlistDwords(HvsBase);
@@ -372,7 +379,7 @@ Rpi5HvsSelectHead(
     }
 
     if (!HaveValid)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     *LptrsRegOut = BestReg;
     *LptrsValOut = BestVal;
@@ -458,7 +465,7 @@ Rpi5HvsChoosePrivateSlot(
         return TRUE;
     }
 
-    return FALSE;
+    { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 }
 
 static VOID
@@ -676,7 +683,7 @@ Rpi5HvsMoveCursorLocked(
 
     /* Fall back to a full Rpi5HvsInstallScanout when no validated plane is live. */
     if (!DeviceExtension->HvsCursorFastValid)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     if (!Rpi5HvsClipCursor(DeviceExtension,
                            &CursorX,
@@ -685,19 +692,19 @@ Rpi5HvsMoveCursorLocked(
                            &Height,
                            &CursorPhys))
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     HvsBase = (PVOID)Rpi5HvsMap(DeviceExtension);
     if (HvsBase == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     /* One guard read: if the live head moved, re-validate via the full path. */
     LptrsVal = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + DeviceExtension->HvsLptrsReg));
     if (LptrsVal != DeviceExtension->HvsLptrsVal)
     {
         DeviceExtension->HvsCursorFastValid = FALSE;
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Dlist = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
@@ -708,7 +715,7 @@ Rpi5HvsMoveCursorLocked(
     if (READ_REGISTER_ULONG((PULONG)&Dlist[CursorHead + 6]) !=
         (ULONG)(CursorPhys & 0xffffffff))
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Pos0 = ((CursorY & 0x1fff) << RPI5_HVS_POS0_Y_SHIFT) |
@@ -748,13 +755,13 @@ Rpi5HvsInstallPlaneListUnlocked(
     ULONG i;
 
     if (Count == 0 || Count > RPI5_HVS_MPO_MAX_PLANES)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     DeviceExtension->HvsCursorFastValid = FALSE;
 
     HvsBase = (PVOID)Rpi5HvsMap(DeviceExtension);
     if (HvsBase == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     Dlist = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
 
     Control = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_REG_CONTROL));
@@ -773,7 +780,7 @@ Rpi5HvsInstallPlaneListUnlocked(
     if (!(Control & RPI5_HVS_CONTROL_HVS_EN) ||
         (LptrsVal & RPI5_HVS_LPTRS_HEAD_MASK) == 0)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     /* Linux vc6_hvs_hw_init parity (it-30/31): the firmware handover
@@ -814,7 +821,7 @@ Rpi5HvsInstallPlaneListUnlocked(
             Planes[i].Width == 0 || Planes[i].Height == 0 ||
             Planes[i].PitchBytes == 0)
         {
-            return FALSE;
+            { RPI5_HVS_TRACE_FAIL(); return FALSE; }
         }
 
         Used += Rpi5HvsBuildPlane(&List[Used],
@@ -854,7 +861,7 @@ Rpi5HvsInstallPlaneListUnlocked(
     if (Rpi5HvsGetDlistDwords(HvsBase) <
         RPI5_HVS_PRIVATE_SLOT_A + Used)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     if (!Rpi5HvsChoosePrivateSlot(DeviceExtension,
@@ -864,7 +871,7 @@ Rpi5HvsInstallPlaneListUnlocked(
                                   Used,
                                   &Slot))
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     for (i = 0; i < Used; i++)
@@ -950,13 +957,13 @@ Rpi5HvsFlipScanoutUnlocked(
     ULONGLONG CurrentPhys = (ULONGLONG)DeviceExtension->FrameBufferPhysical.QuadPart;
 
     if (Phys == 0)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     /* Latched off after repeated silicon failures: fail FAST so the
      * present path doesn't burn a vblank wait per frame (this is what
      * swamped the delayed work queue on the first hardware run). */
     if (DeviceExtension->HvsFlipBroken)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     /* Leaving overlays reinstalls the primary alone, even at its address. */
     if (Phys == CurrentPhys && !DeviceExtension->HvsOverlayActive)
@@ -964,7 +971,7 @@ Rpi5HvsFlipScanoutUnlocked(
 
     HvsBase = (PVOID)Rpi5HvsMap(DeviceExtension);
     if (HvsBase == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     Dlist = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
 
@@ -973,7 +980,7 @@ Rpi5HvsFlipScanoutUnlocked(
                            (ULONG)(CurrentPhys & 0xffffffff),
                            (ULONG)(Phys & 0xffffffff)))
     {
-        goto FlipFailed;
+        { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
     }
 
     Ctl0 = READ_REGISTER_ULONG((PULONG)&Dlist[Head + 0]);
@@ -982,7 +989,7 @@ Rpi5HvsFlipScanoutUnlocked(
         RPI5_HVS_DIAG(DeviceExtension,
                       "RPI5VC4: flip: head %lu CTL0=%08lx not VALID\n",
                       Head, Ctl0);
-        goto FlipFailed;
+        { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
     }
 
     Ptr0 = READ_REGISTER_ULONG((PULONG)&Dlist[Head + 5]);
@@ -998,7 +1005,7 @@ Rpi5HvsFlipScanoutUnlocked(
                       (ULONG)(CurrentPhys & 0xffffffff),
                       (ULONG)((Phys >> 32) & 0xff),
                       (ULONG)(Phys & 0xffffffff));
-        goto FlipFailed;
+        { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
     }
 
     /* Publish a complete inactive list. Editing PTR1 in the live list is an
@@ -1011,7 +1018,7 @@ Rpi5HvsFlipScanoutUnlocked(
         Plane.PitchBytes = DeviceExtension->BytesPerScanLine;
         Plane.Opaque = TRUE;
         if (!Rpi5HvsInstallPlaneListUnlocked(DeviceExtension, &Plane, 1, FALSE))
-            goto FlipFailed;
+            { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
     }
 
     DeviceExtension->FrameBufferPhysical = FrameBufferPhysical;
@@ -1034,7 +1041,7 @@ FlipFailed:
                  "flip path OFF (desktop stays on the takeover buffer; "
                  "see serial diagnostics above for the hardware state)\n");
     }
-    return FALSE;
+    { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 }
 
 BOOLEAN
@@ -1051,7 +1058,7 @@ Rpi5HvsQueryScanoutAddress(
         Rpi5Vc4IsFixedFirmwareScanout(DeviceExtension) ||
         DeviceExtension->HvsLptrsReg == 0)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Dlist = (volatile ULONG *)((PUCHAR)Base + RPI5_HVS_DLIST_OFFSET);
@@ -1063,7 +1070,7 @@ Rpi5HvsQueryScanoutAddress(
     if (Words <= 6 || Head >= Words - 6 ||
         !(READ_REGISTER_ULONG((PULONG)&Dlist[Head]) & RPI5_HVS_CTL0_VALID))
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Ptr0 = READ_REGISTER_ULONG((PULONG)&Dlist[Head + 5]);
@@ -1072,7 +1079,7 @@ Rpi5HvsQueryScanoutAddress(
     if (Head != (READ_REGISTER_ULONG((PULONG)((PUCHAR)Base + ActiveReg)) &
                      RPI5_HVS_LPTRS_HEAD_MASK))
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     Address->QuadPart = (LONGLONG)(((ULONGLONG)(Ptr0 & 0xffu) << 32) | Ptr1);
@@ -1094,7 +1101,7 @@ Rpi5HvsWaitForScanout(
     LARGE_INTEGER Interval;
 
     if (Base == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     Dlist = (volatile ULONG *)((PUCHAR)Base + RPI5_HVS_DLIST_OFFSET);
     Words = Rpi5HvsGetDlistDwords(Base);
@@ -1126,7 +1133,7 @@ Rpi5HvsWaitForScanout(
             DbgPrint("RPI5VC4: scanout latch timeout head=%lu target=%I64x\n",
                      Head, Address.QuadPart);
             DeviceExtension->HvsFlipBroken = TRUE;
-            return FALSE;
+            { RPI5_HVS_TRACE_FAIL(); return FALSE; }
         }
         KeDelayExecutionThread(KernelMode, FALSE, &Interval);
     }
@@ -1167,17 +1174,17 @@ Rpi5HvsSystemDisplayScanout(
         return TRUE;
 
     if (DeviceExtension->HvsBase == NULL)
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     /* FIXME: a flip a stopped processor holds keeps its buffer on screen; the stop text is drawn but not scanned out */
     if (KeReadStateMutex(&DeviceExtension->HvsFlipMutex) != 1 ||
         KeReadStateMutex(&DeviceExtension->HvsMutex) != 1)
     {
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
 
     if (!Rpi5HvsFlipScanoutUnlocked(DeviceExtension, FrameBufferPhysical))
-        return FALSE;
+        { RPI5_HVS_TRACE_FAIL(); return FALSE; }
 
     Rpi5HvsInstallScanoutLocked(DeviceExtension);
     return TRUE;

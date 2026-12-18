@@ -51,6 +51,16 @@ extern "C" {
 }
 #include <dwmoverlay.h>
 
+/* DEBUG LOG BUILD (Pi 5): trace every failing exit, at most 20 times per site. */
+#define DWM_TRACE_FAIL() \
+    do { static LONG TraceCount; \
+         if (InterlockedIncrement(&TraceCount) <= 20) { \
+             char TraceLine[160]; \
+             _snprintf(TraceLine, sizeof(TraceLine), "DWM: TRACE fail %s line %d (last error %lu)\n", \
+                       __FUNCTION__, __LINE__, GetLastError()); \
+             TraceLine[sizeof(TraceLine) - 1] = 0; \
+             DwmGpuLog(TraceLine); } } while (0)
+
 extern "C" DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
 
 /* Shared surfaces stay on the adapter that owns the output. GDI sections
@@ -284,7 +294,7 @@ BOOL Result(HRESULT Status, const char *Operation)
     _snprintf(Message, sizeof(Message), "DWM: Direct3D %s failed 0x%08lx\n", Operation, (ULONG)Status);
     Message[sizeof(Message) - 1] = 0;
     DwmGpuLog(Message);
-    return FALSE;
+    { DWM_TRACE_FAIL(); return FALSE; }
 }
 
 void UnbindTextures()
@@ -312,7 +322,7 @@ BOOL CreateTexture(Texture &Image, LONG Width, LONG Height, BOOL RenderTarget,
         (RenderTarget && !Result(State.Device->CreateRenderTargetView(Image.Resource, NULL, &Image.Target), "CreateRenderTargetView")))
     {
         Image.Reset();
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     Image.Width = Width;
     Image.Height = Height;
@@ -455,7 +465,7 @@ BOOL Draw(Texture &Target,
         Upload = (ConstantBuffer *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Upload));
         if (Upload == NULL)
         {
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         }
         D3D11_BUFFER_DESC Desc = {};
         Desc.ByteWidth = sizeof(Data);
@@ -465,7 +475,7 @@ BOOL Draw(Texture &Target,
         if (!Result(State.Device->CreateBuffer(&Desc, &Initial, &Upload->Resource), "CreateBuffer"))
         {
             HeapFree(GetProcessHeap(), 0, Upload);
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         }
         if (State.ConstantsTail != NULL)
             State.ConstantsTail->Next = Upload;
@@ -523,12 +533,12 @@ WaitCompletionFence(DWM_GPU_WAIT_TIMING *Timing, BOOL *Complete)
 {
     UINT64 Value = State.FenceValue + 1;
     if (FAILED(State.FenceContext->Signal(State.CompletionFence, Value)))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     State.FenceValue = Value;
     if (State.CompletionFence->GetCompletedValue() < Value &&
         FAILED(State.CompletionFence->SetEventOnCompletion(Value, State.FenceEvent)))
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     BOOL Reported = FALSE;
     DWORD Start = GetTickCount();
@@ -551,7 +561,7 @@ WaitCompletionFence(DWM_GPU_WAIT_TIMING *Timing, BOOL *Complete)
             return TRUE;
         }
         if (Wait != WAIT_OBJECT_0 && Wait != WAIT_TIMEOUT)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         if (!Reported && GetTickCount() - Start >= 5000)
         {
             OutputDebugStringA("DWM: retaining window publications until Direct3D GPU reads complete\n");
@@ -707,7 +717,7 @@ CopyLayer(const Texture &Source, LONGLONG OffsetX, LONGLONG OffsetY, const RECT 
             LONGLONG SourceLeft = Copy.left + OffsetX, SourceTop = Copy.top + OffsetY;
             LONGLONG SourceRight = Copy.right + OffsetX, SourceBottom = Copy.bottom + OffsetY;
             if (SourceLeft < 0 || SourceTop < 0 || SourceRight > Source.Width || SourceBottom > Source.Height)
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
             D3D11_BOX Box = {(UINT)SourceLeft, (UINT)SourceTop, 0, (UINT)SourceRight, (UINT)SourceBottom, 1};
             State.Context->CopySubresourceRegion(State.Canvas.Resource, 0, (UINT)Copy.left, (UINT)Copy.top, 0,
                                                  Source.Resource, 0, &Box);
@@ -745,7 +755,7 @@ BOOL DrawIntersects(const RECT &Bounds)
     for (ULONG Index = 0; Index < State.Clip.Count; ++Index)
         if (DwmGpuDamageIntersects(&Bounds, &State.Clip.Parts[Index]))
             return TRUE;
-    return FALSE;
+    { DWM_TRACE_FAIL(); return FALSE; }
 }
 
 /* Whether this frame draws canvas pixels of Bounds that the occluder leaves. */
@@ -757,7 +767,7 @@ BOOL DrawVisible(const RECT &Bounds)
     for (ULONG Index = 0; Index < Count; ++Index)
         if (DrawIntersects(Parts[Index]))
             return TRUE;
-    return FALSE;
+    { DWM_TRACE_FAIL(); return FALSE; }
 }
 
 BOOL CreateShaders()
@@ -766,7 +776,7 @@ BOOL CreateShaders()
         ID3DInclude *, const char *, const char *, UINT, UINT, ID3DBlob **, ID3DBlob **);
     CompileProc Compile = (CompileProc)GetProcAddress(State.Compiler, "D3DCompile");
     if (Compile == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     const char *Entries[] = {
         "QuadVS", "VisualVS",
         "SolidPS", "CopyPS", "WindowPS", "FilterPS", "ShadowPS", "BlurCopyPS", "PointerPS", "VisualPS",
@@ -795,7 +805,7 @@ BOOL CreateShaders()
         }
         Release(Bytecode);
         if (!Result(Status, Entries[Index]))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     {
         ID3DBlob *Bytecode = NULL, *Errors = NULL;
@@ -809,7 +819,7 @@ BOOL CreateShaders()
                                                       &State.LayerVertexShader);
         Release(Bytecode);
         if (!Result(Status, "LayerVS"))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     D3D11_SAMPLER_DESC Sampler = {};
     Sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -817,10 +827,10 @@ BOOL CreateShaders()
     Sampler.MaxLOD = D3D11_FLOAT32_MAX;
     Sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
     if (!Result(State.Device->CreateSamplerState(&Sampler, &State.Sampler), "CreateSamplerState"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
     if (!Result(State.Device->CreateSamplerState(&Sampler, &State.PointSampler), "CreateSamplerState(point)"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3D11_BLEND_DESC Blend = {};
     Blend.RenderTarget[0].BlendEnable = TRUE;
     Blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
@@ -831,28 +841,28 @@ BOOL CreateShaders()
     Blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     Blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     if (!Result(State.Device->CreateBlendState(&Blend, &State.Blend), "CreateBlendState"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Blend.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     if (!Result(State.Device->CreateBlendState(&Blend, &State.PremultipliedBlend), "CreateBlendState(premultiplied)"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Blend.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
     Blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
     Blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
     Blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
     if (!Result(State.Device->CreateBlendState(&Blend, &State.InvertBlend), "CreateBlendState(invert)"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3D11_RASTERIZER_DESC Rasterizer = {};
     Rasterizer.FillMode = D3D11_FILL_SOLID;
     Rasterizer.CullMode = D3D11_CULL_NONE;
     Rasterizer.DepthClipEnable = TRUE;
     Rasterizer.ScissorEnable = TRUE;
     if (!Result(State.Device->CreateRasterizerState(&Rasterizer, &State.Rasterizer), "CreateRasterizerState"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3D11_QUERY_DESC Query = {D3D11_QUERY_EVENT, 0};
     if (!Result(State.Device->CreateQuery(&Query, &State.Completion), "CreateQuery") ||
         !Result(State.Device->CreateQuery(&Query, &State.ClientCopies), "CreateQuery client copies"))
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     CreateCompletionFence();
     return TRUE;
@@ -863,7 +873,7 @@ BOOL HasNativeDriver(const LUID &Luid)
     D3DKMT_OPENADAPTERFROMLUID Open = {};
     Open.AdapterLuid = Luid;
     if (D3DKMTOpenAdapterFromLuid(&Open) < 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3DKMT_UMDFILENAMEINFO Name = {};
     Name.Version = KMTUMDVERSION_DX11;
     D3DKMT_QUERYADAPTERINFO Query = {};
@@ -906,7 +916,7 @@ BOOL ScansOutOutput(const WCHAR *DeviceName, const LUID &Luid)
     D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Open = {};
     lstrcpynW(Open.DeviceName, DeviceName, ARRAYSIZE(Open.DeviceName));
     if (D3DKMTOpenAdapterFromGdiDisplayName(&Open) < 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3DKMT_CLOSEADAPTER Close = {};
     Close.hAdapter = Open.hAdapter;
     D3DKMTCloseAdapter(&Close);
@@ -918,11 +928,11 @@ BOOL QueryPrimaryOutputAdapter(LUID *Luid)
     MONITORINFOEXW Info = {};
     Info.cbSize = sizeof(Info);
     if (!GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), reinterpret_cast<MONITORINFO *>(&Info)))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME Open = {};
     lstrcpynW(Open.DeviceName, Info.szDevice, ARRAYSIZE(Open.DeviceName));
     if (D3DKMTOpenAdapterFromGdiDisplayName(&Open) < 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3DKMT_CLOSEADAPTER Close = {};
     Close.hAdapter = Open.hAdapter;
     D3DKMTCloseAdapter(&Close);
@@ -1022,10 +1032,10 @@ BOOL CreateDevice(IDXGIAdapter1 **Selected)
     CreateFactoryProc CreateFactory = (CreateFactoryProc)GetProcAddress(State.Dxgi, "CreateDXGIFactory1");
     CreateDeviceProc Create = (CreateDeviceProc)GetProcAddress(State.Runtime, "D3D11CreateDevice");
     if (CreateFactory == NULL || Create == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     IDXGIFactory1 *Factory = NULL;
     if (!Result(CreateFactory(IID_IDXGIFactory1, (void **)&Factory), "CreateDXGIFactory1"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     const HMONITOR Monitor = MonitorFromWindow(State.Window, MONITOR_DEFAULTTOPRIMARY);
     BOOL Success = FALSE;
     BOOL SkippedOwner = FALSE;
@@ -1134,7 +1144,7 @@ BOOL BindOutput()
     Release(State.Mirror);
     State.Canvas.Reset();
     if (!Result(State.SwapChain->GetBuffer(0, IID_ID3D11Texture2D, (void **)&State.BackBuffer), "GetBuffer"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     return CreateTexture(State.Canvas, State.Width, State.Height, TRUE);
 }
 
@@ -1142,7 +1152,7 @@ BOOL CreateOutputSwapChain(IDXGIAdapter1 *Adapter, HWND Window, LONG Width, LONG
 {
     IDXGIFactory2 *Factory = NULL;
     if (!Result(Adapter->GetParent(IID_IDXGIFactory2, (void **)&Factory), "GetFactory2"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     DXGI_SWAP_CHAIN_DESC1 Desc = {};
     Desc.Width = Width;
     Desc.Height = Height;
@@ -1185,7 +1195,7 @@ static BOOL CALLBACK AddMonitor(HMONITOR Monitor, HDC, LPRECT, LPARAM Param)
 {
     MonitorScan *Scan = (MonitorScan *)Param;
     if (Scan->Count == ARRAYSIZE(Scan->Found))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     MONITORINFOEXW &Info = Scan->Found[Scan->Count];
     ZeroMemory(&Info, sizeof(Info));
     Info.cbSize = sizeof(Info);
@@ -1873,7 +1883,7 @@ BOOL FilterKawase(BlurTarget *Target, const RECT &Bounds)
         LONG W = DwmKawaseLevelSize(Width, Level), H = DwmKawaseLevelSize(Height, Level);
 
         if (!EnsureScratch(Next, W, H, TRUE) || !KawasePass(Next, W, H, *Source, Region, Step.Offset, TRUE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Source = &Next;
         SetRect(&Region, 0, 0, W, H);
     }
@@ -1883,7 +1893,7 @@ BOOL FilterKawase(BlurTarget *Target, const RECT &Bounds)
         LONG W = DwmKawaseLevelSize(Width, Level - 1), H = DwmKawaseLevelSize(Height, Level - 1);
 
         if (!KawasePass(Next, W, H, *Source, Region, Step.Offset, FALSE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Source = &Next;
         SetRect(&Region, 0, 0, W, H);
     }
@@ -1937,7 +1947,7 @@ BOOL FilterCopy(Texture &Target, LONG Width, LONG Height, const Texture &Source,
         Clip = *Part;
 
     if (!EnsureScratch(Target, Width, Height, TRUE))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     SetRectangle(Data, 0, 0, Width, Height);
     SetSampleRegion(Data, Source, Region);
     Data.Taps[0][0] = 1.0f;
@@ -1953,7 +1963,7 @@ BOOL FilterReduce(Texture &Target, LONG Width, LONG Height, const Texture &Sourc
     Constants Data = {};
 
     if (!EnsureScratch(Target, Width, Height, TRUE))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     SetRectangle(Data, 0, 0, Width, Height);
     SetSampleRegion(Data, Source, Region);
     Data.Filter[0] = 1.0f / Source.Width;
@@ -1984,7 +1994,7 @@ BOOL DrawMirrored(Texture &Target, const RECT &Clip, LONG Extent, LONG Reach, BO
         (Vertical ? Part.bottom : Part.right) = Edges[Index + 1];
         Data.Flags[0] = Index != 1;
         if (!Draw(Target, Filter, Part, Data, Source.View))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     return TRUE;
 }
@@ -2000,7 +2010,7 @@ BOOL FilterProgressive(BlurTarget *Target, const RECT &Bounds)
     Target->Width = Width;
     Target->Height = Height;
     if (!EnsureScratch(Target->Result, Width, Height, TRUE))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     D3D11_BOX Box = {(UINT)Bounds.left, (UINT)Bounds.top, 0, (UINT)Bounds.right, (UINT)Bounds.bottom, 1};
     State.Context->CopySubresourceRegion(Target->Result.Resource, 0, 0, 0, 0, State.Canvas.Resource, 0, &Box);
     LONG Offset = Bounds.top - (Window->y - State.Scene.Space.OriginY);
@@ -2029,14 +2039,14 @@ BOOL FilterProgressive(BlurTarget *Target, const RECT &Bounds)
             W = (W + Step - 1) / Step;
             H = (H + Step - 1) / Step;
             if (!FilterReduce(State.FilterLevels[0], W, H, *Source, Region, Step))
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
             Source = &State.FilterLevels[0];
             SetRect(&Region, 0, 0, W, H);
         }
         Sigma = sqrt(Sigma * Sigma - DwmGaussianHalvedVariance(Halvings)) / (double)(1u << Halvings);
         Texture &Horizontal = Target->Horizontal, &Vertical = State.FilterLevels[ARRAYSIZE(State.FilterLevels) - 1];
         if (!EnsureScratch(Horizontal, W, H, TRUE) || !EnsureScratch(Vertical, W, H, TRUE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
 
         LONG Reach = (LONG)ceil(3.0 * Sigma) + 2;
         RECT Shown = {0, max(MulDiv(First, H, Height) - 2, 0), W, min(MulDiv(End, H, Height) + 2, H)};
@@ -2046,12 +2056,12 @@ BOOL FilterProgressive(BlurTarget *Target, const RECT &Bounds)
         SetSampleRegion(Data, *Source, Region);
         Data.Filter[0] = 1.0f / Source->Width;
         if (!DrawMirrored(Horizontal, Read, W, Reach, FALSE, Data, *Source))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         SetSampleRegion(Data, Horizontal, Region);
         Data.Filter[0] = 0;
         Data.Filter[1] = 1.0f / Horizontal.Height;
         if (!DrawMirrored(Vertical, Shown, H, Reach, TRUE, Data, Horizontal))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
 
         RECT Rows = {0, First, Width, End};
         ZeroMemory(&Data, sizeof(Data));
@@ -2062,7 +2072,7 @@ BOOL FilterProgressive(BlurTarget *Target, const RECT &Bounds)
         Data.Extra[1] = (FLOAT)Bottom;
         Data.Extra[2] = (FLOAT)Layer;
         if (!Draw(Target->Result, DwmShaderProgressive, Rows, Data, Vertical.View, NULL, TRUE, TRUE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     return TRUE;
 }
@@ -2088,17 +2098,17 @@ BOOL FilterGaussian(BlurTarget *Target, const RECT &Bounds, ULONG Radius, BOOL M
         const RECT HalfRead = FilterPart(Read, Whole, HalfWidth, HalfHeight, 2);
 
         if (!FilterCopy(State.FilterLevels[0], HalfWidth, HalfHeight, *Source, Region, &HalfRead))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Source = &State.FilterLevels[0];
         SetRect(&Region, 0, 0, HalfWidth, HalfHeight);
         if (!FilterCopy(State.FilterLevels[1], FilterWidth, FilterHeight, *Source, Region, &Read))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Source = &State.FilterLevels[1];
         SetRect(&Region, 0, 0, FilterWidth, FilterHeight);
     }
     if (!EnsureScratch(Target->Horizontal, FilterWidth, FilterHeight, TRUE) ||
         !EnsureScratch(Target->Result, FilterWidth, FilterHeight, TRUE))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     /* The source is the composed lower scene in the canvas, or its reduced
      * copy; nothing draws over it before this capture is filtered. */
     Constants Data = {};
@@ -2108,13 +2118,13 @@ BOOL FilterGaussian(BlurTarget *Target, const RECT &Bounds, ULONG Radius, BOOL M
     Data.Filter[0] = Data.SampleExtent[0] / FilterWidth;
     if (Mirror ? !DrawMirrored(Target->Horizontal, Rows, FilterWidth, Reach, FALSE, Data, *Source) :
                  !Draw(Target->Horizontal, Filter, Rows, Data, Source->View))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     SetSampleExtent(Data, Target->Horizontal, FilterWidth, FilterHeight);
     Data.Filter[0] = 0;
     Data.Filter[1] = Data.SampleExtent[1] / FilterHeight;
     if (Mirror ? !DrawMirrored(Target->Result, Clip, FilterHeight, Reach, TRUE, Data, Target->Horizontal) :
                  !Draw(Target->Result, Filter, Clip, Data, Target->Horizontal.View))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Target->Width = FilterWidth;
     Target->Height = FilterHeight;
     return TRUE;
@@ -2207,7 +2217,7 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
         DptEnd(&g_DwmPresentTrace, Trace, Image != NULL, 0);
     }
     if (Image == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Constants Data = {};
     LONG Width = Geometry.Width, Height = Geometry.Height;
     if (!Client && Window->AnimFlags == DWM_ANIM_MAXIMIZE)
@@ -2285,7 +2295,7 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
     if (Material)
     {
         if (!DwmBackdropKeyMaterial(Window, OriginX, OriginY, Data, &Blur))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Glass = Material = Blur.Texture != NULL;
     }
     else if (Glass)
@@ -2357,7 +2367,7 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
             if (WindowCopy ? !CopyLayer(*Image, WindowX, WindowY, ClipDraw(Part)) :
                          !Draw(State.Canvas, DwmShaderWindowOpaque, ClipDraw(Part), Data, Image->View,
                              NULL, FALSE, FALSE, NULL, NULL, Exact))
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
         }
         for (ULONG Index = 0; Index < ARRAYSIZE(Corners); ++Index)
         {
@@ -2365,7 +2375,7 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
             if (IntersectRect(&Part, &Corners[Index], &Bounds) &&
                 !Draw(State.Canvas, DwmShaderWindow, ClipDraw(Part), Data, Image->View,
                       NULL, TRUE, TRUE, NULL, NULL, Exact))
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
         }
         return TRUE;
     }
@@ -2382,12 +2392,12 @@ BOOL DrawLayer(const DWM_WIN *Window, const BYTE *Pixels, BOOL Client, LONG Orig
         if (WindowCopy ? !CopyLayer(*Image, WindowX, WindowY, ClipDraw(Plain)) :
                          !Draw(State.Canvas, DwmShaderWindowOpaque, ClipDraw(Plain), Inner, Image->View,
                                NULL, FALSE, FALSE, NULL, NULL, Exact))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         for (ULONG Index = 0; Index < ARRAYSIZE(Around); ++Index)
             if (Around[Index].left < Around[Index].right && Around[Index].top < Around[Index].bottom &&
                 !Draw(State.Canvas, Program, ClipDraw(Around[Index]), Data, Image->View, Backdrop, Blend, Blend, NULL,
                       NULL, Exact))
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
         return TRUE;
     }
     return Draw(State.Canvas,
@@ -2458,7 +2468,7 @@ DwmD3dPrepare(void)
         return TRUE;
     LUID PrimaryAdapter;
     if (!QueryPrimaryOutputAdapter(&PrimaryAdapter))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     MonitorLayout Layout;
     ReadMonitorLayout(Layout);
     const RECT &Primary = Layout.Screen[0];
@@ -2470,11 +2480,11 @@ DwmD3dPrepare(void)
         Class.hInstance = GetModuleHandleW(NULL);
         Class.lpszClassName = L"DwmD3dCompositor";
         if (!RegisterClassExW(&Class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         OutputWindow Placement = {L"", Primary};
         State.Window = DwmWindowThreadCreate(CreateOutputWindow, &Placement);
         if (State.Window == NULL)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     {
         WCHAR LpThreads[16];
@@ -2504,7 +2514,7 @@ FinishPrepare(void)
         return TRUE;
     }
     DwmD3dShutdown();
-    return FALSE;
+    { DWM_TRACE_FAIL(); return FALSE; }
 }
 
 /* The pipelines a frame can draw with */
@@ -2595,14 +2605,32 @@ PrepareDevice(void *Context)
     if (!State.Compiler) State.Compiler = LoadLibraryW(L"d3dcompiler_47.dll");
     static const BYTE ZeroPixel[4] = {};
     IDXGIAdapter1 *Adapter = NULL;
-    if (State.Runtime && State.Dxgi && State.Compiler && CreateDevice(&Adapter) && CreateShaders() &&
-        CreateTexture(State.EmptyTexture, 1, 1, FALSE, ZeroPixel, sizeof(ZeroPixel)) && DrawFramePipelines())
     {
+        char Step[200];
+        _snprintf(Step, sizeof(Step), "DWM: TRACE prepare: d3d11=%p dxgi=%p d3dcompiler_47=%p\n",
+                  (void *)State.Runtime, (void *)State.Dxgi, (void *)State.Compiler);
+        Step[sizeof(Step) - 1] = 0;
+        DwmGpuLog(Step);
+    }
+    BOOL StepDevice = FALSE, StepShaders = FALSE, StepTexture = FALSE, StepPipelines = FALSE;
+    if (State.Runtime && State.Dxgi && State.Compiler && (StepDevice = CreateDevice(&Adapter)) &&
+        (StepShaders = CreateShaders()) &&
+        (StepTexture = CreateTexture(State.EmptyTexture, 1, 1, FALSE, ZeroPixel, sizeof(ZeroPixel))) &&
+        (StepPipelines = DrawFramePipelines()))
+    {
+        DwmGpuLog("DWM: TRACE prepare: all steps succeeded\n");
         State.PreparedAdapter = Adapter;
         return TRUE;
     }
+    {
+        char Step[160];
+        _snprintf(Step, sizeof(Step), "DWM: TRACE prepare failed: device=%d shaders=%d texture=%d pipelines=%d\n",
+                  StepDevice, StepShaders, StepTexture, StepPipelines);
+        Step[sizeof(Step) - 1] = 0;
+        DwmGpuLog(Step);
+    }
     Release(Adapter);
-    return FALSE;
+    { DWM_TRACE_FAIL(); return FALSE; }
 }
 
 DWM_GPU_INITIALIZE_RESULT
@@ -2908,7 +2936,7 @@ BOOL
 DwmD3dResize(LONG Width, LONG Height)
 {
     if (!State.Active || Width <= 0 || Height <= 0 || !ScansOutPrimaryOutput(State.OutputAdapterLuid))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Width == State.Width && Height == State.Height)
         return TRUE;
 
@@ -2956,7 +2984,7 @@ DwmD3dResize(LONG Width, LONG Height)
     if (!Success)
     {
         DwmD3dShutdown();
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     State.Active = TRUE;
     return TRUE;
@@ -3030,7 +3058,7 @@ BOOL
 DwmD3dNeedsSurfacePixels(const DWM_WIN *Window)
 {
     if (!State.Active || Window == NULL || Window->BaseGlobalShare != 0 || Window->BaseUpdateId == 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Surface *Slot = FindSurface(Window, FALSE);
     return !SurfaceCurrent(Slot, Window) || Slot->UpdateId != Window->BaseUpdateId;
 }
@@ -3048,15 +3076,15 @@ DwmD3dKeepClosedWindow(DWM_WIN *Window, ULONG KeptId)
     Surface *Base = NULL, *Client = NULL;
 
     if (!State.Active || KeptId < DWM_MAX_SURFACES || !FinishGpuReads())
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Window->BaseUpdateId != 0 && (Base = DrawnSurface(Window, FALSE)) == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Window->DxGlobalShare != 0 && Window->DxUpdateId != 0)
     {
         Client = (Window->LayerFlags & DWM_WINDOW_DX_RETAINED) && !ForeignAdapter(Window) ?
             CopyRetained(Window, KeptId) : DrawnSurface(Window, TRUE);
         if (Client == NULL)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         Client->SurfaceId = KeptId;
     }
     if (Base != NULL)
@@ -3084,13 +3112,13 @@ OpaqueClientRect(const DWM_WIN *Window, RECT *Rect)
         !DwmGpuWindowGeometry(Window, State.Scene.Space.OriginX, State.Scene.Space.OriginY, &Owner) ||
         !DwmGpuClientGeometry(Window, &Owner, &Client))
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     if (!DwmGpuDamageBounds(Rect, State.Width, State.Height, Client.Left, Client.Top,
                             Client.Left + Client.Width, Client.Top + Client.Height) ||
         !DwmGpuClipClient(Window, &Owner, Rect))
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     if (Window->CornerRadius != 0)
     {
@@ -3100,7 +3128,7 @@ OpaqueClientRect(const DWM_WIN *Window, RECT *Rect)
         {
             InflateRect(Rect, -Inset, -Inset);
             if (Rect->right <= Rect->left || Rect->bottom <= Rect->top)
-                return FALSE;
+                { DWM_TRACE_FAIL(); return FALSE; }
         }
     }
     return TRUE;
@@ -3122,7 +3150,7 @@ OpaqueBaseRect(const DWM_WIN *Window, RECT *Rect)
         !DwmGpuDamageBounds(Rect, State.Width, State.Height, Owner.Left, Owner.Top,
                             Owner.Left + Owner.Width, Owner.Top + Owner.Height))
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     LONG Inset = (LONG)min(Window->CornerRadius, (ULONG)min(max(Owner.Width, 0L) / 2, max(Owner.Height, 0L) / 2));
     InflateRect(Rect, -Inset, -Inset);
@@ -3132,7 +3160,7 @@ OpaqueBaseRect(const DWM_WIN *Window, RECT *Rect)
         RECT Content;
 
         if (Owner.Width != (LONG)Window->cx || Owner.Height != (LONG)Window->cy)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         DwmFrameInterior(Window, &Interior);
         SetRect(&Content, Interior.left, Interior.top, Interior.right, Interior.bottom);
         OffsetRect(&Content, Owner.Left, Owner.Top);
@@ -3163,17 +3191,17 @@ OverlayClient(ULONG Index, RECT *Rect)
         Rect->left != Client.Left || Rect->top != Client.Top ||
         Rect->right != Client.Left + Client.Width || Rect->bottom != Client.Top + Client.Height)
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
     for (ULONG Above = Index + 1; Above < State.Scene.Count; ++Above)
     {
         RECT Bounds;
         if (DwmGpuSceneWindowBounds(&State.Scene.Windows[Above], &State.Scene.Space, FALSE, &Bounds) &&
             DwmGpuDamageIntersects(&Bounds, Rect))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         if (DwmGpuSceneWindowBounds(&State.Scene.Windows[Above], &State.Scene.Space, TRUE, &Bounds) &&
             DwmGpuDamageIntersects(&Bounds, Rect))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     return TRUE;
 }
@@ -3330,7 +3358,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
             const RECT *Damage, ULONG DamageCount)
 {
     if (!State.Active || !FinishGpuReads())
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     /* Each draw retains its constants until the frame's GPU reads retire. */
     State.NextConstants = State.ConstantsHead;
     ++State.Frame;
@@ -3412,7 +3440,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
     if (BackdropPixels == NULL)
     {
         if (!Draw(State.Canvas, Solid, State.Draw, Data))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         if (RefreshBackdrop)
             DwmBackdropNotifyWallpaperUpdated(BackdropColor);
         return TRUE;
@@ -3423,7 +3451,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
         BOOL Success = CreateTexture(State.Backdrop, State.Width, State.Height, FALSE, BackdropPixels, State.Width * 4);
         DptEnd(&g_DwmPresentTrace, Trace, Success, Success ? (ULONGLONG)State.Width * State.Height * sizeof(ULONG) : 0);
         if (!Success)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         DwmBackdropNotifyWallpaperUpdated(BackdropColor);
     }
     else if (RefreshBackdrop)
@@ -3433,7 +3461,7 @@ DwmD3dBegin(ULONG BackdropColor, const BYTE *BackdropPixels, BOOL RefreshBackdro
         BOOL Success = Result(State.Device->GetDeviceRemovedReason(), "Wallpaper update");
         DptEnd(&g_DwmPresentTrace, Trace, Success, Success ? (ULONGLONG)State.Width * State.Height * sizeof(ULONG) : 0);
         if (!Success)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         DwmBackdropNotifyWallpaperUpdated(BackdropColor);
     }
     if (State.Software && State.Backdrop.Format == State.Canvas.Format &&
@@ -3484,7 +3512,7 @@ DrawBaseLayer(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG Orig
     for (ULONG Index = 0; Index < ARRAYSIZE(Around); ++Index)
         if (!IsRectEmpty(&Around[Index]) &&
             !DrawLayer(Window, Pixels, FALSE, OriginX, OriginY, NULL, &Around[Index]))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     return TRUE;
 }
 
@@ -3495,7 +3523,7 @@ DrawWindowLayers(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG O
     if (State.OccluderBase && State.WindowIndex >= State.OccluderIndex)
         State.OccluderActive = FALSE;
     if (Window->BaseUpdateId != 0 && !DrawBaseLayer(Window, Pixels, OriginX, OriginY, Client))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     /* A client capture also sees its owner's newly drawn base pixels. */
     State.BlurOwnerValid = FALSE;
     /* The occluding client itself, and everything above it, draws whole. */
@@ -3505,7 +3533,7 @@ DrawWindowLayers(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG O
         if (State.Overlays[Index].SurfaceId == Window->SurfaceId)
             return TRUE;
     if (Client != NULL && !DrawLayer(Window, NULL, TRUE, OriginX, OriginY, Client))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     return DrawReplaced(Window, OriginX, OriginY);
 }
 
@@ -3513,7 +3541,7 @@ BOOL
 DwmD3dWindow(const DWM_WIN *Window, const BYTE *Pixels, LONG OriginX, LONG OriginY)
 {
     if (!State.Active || Window == NULL || Window->cx <= 0 || Window->cy <= 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Texture *Client = NULL;
     if (Window->DxGlobalShare != 0 && Window->DxUpdateId != 0)
     {
@@ -3764,7 +3792,7 @@ DwmD3dVisualRetainSurface(ULONGLONG FromToken, ULONGLONG ToToken)
     if (!State.Active || State.Device == NULL || State.Context == NULL ||
         FromToken == 0 || ToToken == 0)
     {
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
 
     DCompGpuSurface *FromSlot = NULL;
@@ -3778,7 +3806,7 @@ DwmD3dVisualRetainSurface(ULONGLONG FromToken, ULONGLONG ToToken)
         }
     }
     if (FromSlot == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
 
     if (FromToken == ToToken && FromSlot->Foreign)
     {
@@ -3793,7 +3821,7 @@ DwmD3dVisualRetainSurface(ULONGLONG FromToken, ULONGLONG ToToken)
     D3D11_TEXTURE2D_DESC SrcDesc = {};
     FromSlot->Resource->GetDesc(&SrcDesc);
     if (SrcDesc.Width == 0 || SrcDesc.Height == 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
 
     D3D11_TEXTURE2D_DESC PrivDesc = {};
     PrivDesc.Width = SrcDesc.Width;
@@ -3808,11 +3836,11 @@ DwmD3dVisualRetainSurface(ULONGLONG FromToken, ULONGLONG ToToken)
     ID3D11Texture2D *PrivTex = NULL;
     ID3D11ShaderResourceView *PrivView = NULL;
     if (FAILED(State.Device->CreateTexture2D(&PrivDesc, NULL, &PrivTex)) || PrivTex == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (FAILED(State.Device->CreateShaderResourceView(PrivTex, NULL, &PrivView)) || PrivView == NULL)
     {
         Release(PrivTex);
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
 
     UnbindTextures();
@@ -3844,7 +3872,7 @@ DwmD3dVisualRetainSurface(ULONGLONG FromToken, ULONGLONG ToToken)
     {
         Release(PrivView);
         Release(PrivTex);
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     }
 
     ToSlot->Reset();
@@ -3875,7 +3903,7 @@ DwmD3dVisualDrawSurface(const DWM_VISUAL_SURFACE_DESC *SurfaceDesc,
                         ULONG CompositeMode)
 {
     if (!State.Active || SurfaceDesc == NULL || WorldMatrix == NULL || ScissorClip == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Opacity <= 0.0f)
         return TRUE;
 
@@ -3932,7 +3960,7 @@ DwmD3dVisualDrawBackdrop(const FLOAT WorldMatrix[16],
                          FLOAT Opacity)
 {
     if (!State.Active || WorldMatrix == NULL || ScissorClip == NULL || Width <= 0.0f || Height <= 0.0f)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Opacity <= 0.0f)
         return TRUE;
 
@@ -3994,15 +4022,15 @@ extern "C" BOOL
 DwmD3dVisualBeginLayer(const RECT *Bounds)
 {
     if (!State.Active || Bounds == NULL || State.LayerDepth >= ARRAYSIZE(State.Layers))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     LONG Width = Bounds->right - Bounds->left;
     LONG Height = Bounds->bottom - Bounds->top;
     if (Width <= 0 || Height <= 0)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
 
     LayerFrame &Layer = State.Layers[State.LayerDepth];
     if (!EnsureScratch(Layer.Scratch, Width, Height, TRUE))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Layer.Bounds = *Bounds;
     FLOAT ClearColor[4] = {0, 0, 0, 0};
     State.Context->ClearRenderTargetView(Layer.Scratch.Target, ClearColor);
@@ -4018,7 +4046,7 @@ DwmD3dVisualEndLayer(const RECT *Bounds,
                      FLOAT BlurRadius)
 {
     if (!State.Active || State.LayerDepth == 0 || Bounds == NULL || ScissorClip == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
 
     --State.LayerDepth;
     LayerFrame &Layer = State.Layers[State.LayerDepth];
@@ -4227,10 +4255,10 @@ BOOL
 DwmGpuInternalFilterCapture(const RECT &Bounds, ULONG Radius, const RECT *Shown, DwmGpuBlurResult *Out)
 {
     if (State.Canvas.View == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     BlurTarget *Blur = FilterCapture(Bounds, Radius, Shown);
     if (Blur == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Out->Texture = &Blur->Result;
     Out->Bounds = Blur->Bounds;
     Out->Width = Blur->Width;
@@ -4242,7 +4270,7 @@ BOOL
 DwmD3dBlurRect(const RECT *Rect, ULONG Radius)
 {
     if (!State.Active || Rect == NULL || Radius > 64)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (State.Canvas.View == NULL)
         return TRUE;
     RECT Capture;
@@ -4251,7 +4279,7 @@ DwmD3dBlurRect(const RECT *Rect, ULONG Radius)
         return TRUE;
     BlurTarget *Blur = FilterCapture(Capture, Radius);
     if (Blur == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Constants Data = {};
     SetRectangle(Data, Capture.left, Capture.top, Capture.right, Capture.bottom);
     Data.SourceSize[2] = 1;
@@ -4313,10 +4341,10 @@ BuildShadowTable(const RECT *Bounds, LONGLONG X, LONGLONG Y, LONG Width, LONG He
 
     if ((Table.Resource == NULL || Table.Width < Length) &&
         !CreateTexture(Table, (Length + 255) & ~255, 2, FALSE, NULL, 0, DXGI_FORMAT_R32G32_FLOAT))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Data = (FLOAT(*)[2])HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)Table.Width * 2 * sizeof(*Data));
     if (Data == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     for (ULONG Layer = 0; Layer < 2; ++Layer)
     {
         for (LONG Index = 0; Index < Columns; ++Index)
@@ -4340,7 +4368,7 @@ DwmD3dShadow(const RECT *Bounds, LONGLONG X, LONGLONG Y, LONG Width, LONG Height
               ULONG TightOpacity, ULONG WindowAlpha)
 {
     if (!State.Active || Bounds == NULL || Width <= 0 || Height <= 0 || WideSigma <= 0.0f || TightSigma <= 0.0f)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (WindowAlpha == 0 || !DrawIntersects(*Bounds))
         return TRUE;
     Constants Data = {};
@@ -4380,14 +4408,14 @@ DwmD3dShadow(const RECT *Bounds, LONGLONG X, LONGLONG Y, LONG Width, LONG Height
     const LONG Offset[2] = {WideOffset, TightOffset};
     const ULONG Opacity[2] = {WideOpacity, TightOpacity};
     if (!BuildShadowTable(Bounds, X, Y, Width, Height, Sigma, Offset, Opacity, WindowAlpha))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     for (ULONG Index = 0; Index < ARRAYSIZE(Parts); ++Index)
         if (!Draw(State.Canvas, Shadow, ClipDraw(Parts[Index]), Data, State.ShadowTable.View, NULL, TRUE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     Data.Extra[0] = (FLOAT)Radius;
     for (ULONG Index = 0; Index < CornerCount; ++Index)
         if (!Draw(State.Canvas, Shadow, ClipDraw(Corners[Index]), Data, State.ShadowTable.View, NULL, TRUE))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     return TRUE;
 }
 
@@ -4416,7 +4444,7 @@ DwmD3dOutline(const DWM_WIN *Window, LONG OriginX, LONG OriginY, ULONG Rgb)
     OutlineDraw Outline = {RGB((Rgb >> 16) & 0xFF, (Rgb >> 8) & 0xFF, Rgb & 0xFF), TRUE};
 
     if (!State.Active || Window == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     DwmFrameOutlineSpans(Window, OriginX, OriginY, DrawOutlineSpan, &Outline);
     return Outline.Success;
 }
@@ -4433,7 +4461,7 @@ BOOL
 DwmD3dClientCopiesRetired(void)
 {
     if (!State.Active || State.ClientCopiesUnfenced)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (!State.ClientCopiesFenced)
         return TRUE;
     /* The copies were submitted at Begin and are usually done by now. Do not
@@ -4447,7 +4475,7 @@ DwmD3dClientCopiesRetired(void)
         HRESULT Status = State.Context->GetData(State.ClientCopies, &Complete, sizeof(Complete),
                                                 D3D11_ASYNC_GETDATA_DONOTFLUSH);
         if (FAILED(Status))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         DWM_GPU_EVENT_POLL Poll = DwmGpuEventPoll(Status, Complete);
         if (Poll == DWM_GPU_EVENT_COMPLETE)
         {
@@ -4461,7 +4489,7 @@ DwmD3dClientCopiesRetired(void)
         }
         QueryPerformanceCounter(&Now);
         if ((Now.QuadPart - Start.QuadPart) * 250 >= Frequency.QuadPart)
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
         SwitchToThread();
     }
 }
@@ -4486,7 +4514,7 @@ BOOL
 DwmD3dSetPointerImage(LONG Width, LONG Height, const ULONG *Image, const ULONG *Invert)
 {
     if (!State.Active)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (Invert == NULL)
         State.PointerInvert.Reset();
     return FillPointerTexture(State.PointerImage, Width, Height, Image) &&
@@ -4498,7 +4526,7 @@ BOOL
 DwmD3dMirrorCanvas(HDC Screen, ULONG ReadRequest)
 {
     if (!State.Active || State.Canvas.Resource == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (State.Mirror == NULL)
     {
         D3D11_TEXTURE2D_DESC Desc;
@@ -4508,13 +4536,13 @@ DwmD3dMirrorCanvas(HDC Screen, ULONG ReadRequest)
         Desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         Desc.MiscFlags = 0;
         if (!Result(State.Device->CreateTexture2D(&Desc, NULL, &State.Mirror), "CreateTexture2D(mirror)"))
-            return FALSE;
+            { DWM_TRACE_FAIL(); return FALSE; }
     }
     UnbindTextures();
     State.Context->CopyResource(State.Mirror, State.Canvas.Resource);
     D3D11_MAPPED_SUBRESOURCE Mapped;
     if (!Result(State.Context->Map(State.Mirror, 0, D3D11_MAP_READ, 0, &Mapped), "Map(mirror)"))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     ULONG RowBytes = (ULONG)State.Width * sizeof(ULONG), Bytes = RowBytes * (ULONG)State.Height + sizeof(DWM_MIRROR_FRAME);
     DWM_MIRROR_FRAME *Frame = (DWM_MIRROR_FRAME *)HeapAlloc(GetProcessHeap(), 0, Bytes);
     BOOL Done = FALSE;
@@ -4538,7 +4566,7 @@ BOOL
 DwmD3dDrawPointer(const RECT *Rect)
 {
     if (!State.Active || State.PointerImage.View == NULL)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     Constants Data = {};
     RECT Clip = ClipDraw(*Rect);
     SetRectangle(Data, Rect->left, Rect->top, Rect->right, Rect->bottom);
@@ -4554,7 +4582,7 @@ DwmD3dDrawPointer(const RECT *Rect)
 static BOOL OutputBlock(const RECT &Output, RECT Part, RECT *Block)
 {
     if (!IntersectRect(&Part, &Part, &Output))
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     OffsetRect(&Part, -Output.left, -Output.top);
     SetRect(Block, Part.left & ~63, Part.top & ~63, min((Part.right + 63) & ~63, Output.right - Output.left),
             min((Part.bottom + 63) & ~63, Output.bottom - Output.top));
@@ -4738,7 +4766,7 @@ BOOL
 DwmD3dOutputMoved(void)
 {
     if (!State.Active)
-        return FALSE;
+        { DWM_TRACE_FAIL(); return FALSE; }
     if (!ScansOutPrimaryOutput(State.OutputAdapterLuid))
         return TRUE;
     return State.Software && HasNativeDriver(State.OutputAdapterLuid);

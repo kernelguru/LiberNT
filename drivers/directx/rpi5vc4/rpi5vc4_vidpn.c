@@ -477,6 +477,29 @@ Rpi5Vc4FlipHvsScanout(
         if (!Rpi5HvsFlipScanout(DeviceExtension, Target))
         {
             DPRINT1("RPI5VC4: HVS flip to 0x%I64x failed\n", Target.QuadPart);
+            {
+                /* DEBUG LOG BUILD: the state the flip ran against. */
+                ULONG Ctrl = 0xFFFFFFFFu, LptrsC = 0xFFFFFFFFu, LptrsD = 0xFFFFFFFFu;
+                if (DeviceExtension->HvsBase != NULL)
+                {
+                    PUCHAR B = (PUCHAR)DeviceExtension->HvsBase;
+                    Ctrl = READ_REGISTER_ULONG((PULONG)(B + RPI5_HVS_REG_CONTROL));
+                    LptrsC = READ_REGISTER_ULONG((PULONG)(B + RPI5_HVS_LPTRS_C));
+                    LptrsD = READ_REGISTER_ULONG((PULONG)(B + RPI5_HVS_LPTRS_D));
+                }
+                DbgPrint("RPI5VC4: TRACE flip state: base=%p headless=%lu broken=%lu fails=%lu "
+                         "cur=0x%I64x fw=0x%I64x vram=0x%I64x+0x%I64x lptrsReg=0x%lx "
+                         "dead=%lu/%lu ctrl=%08lx lptrsC=%08lx lptrsD=%08lx\n",
+                         DeviceExtension->HvsBase, (ULONG)DeviceExtension->Headless,
+                         (ULONG)DeviceExtension->HvsFlipBroken, (ULONG)DeviceExtension->HvsFlipFailCount,
+                         DeviceExtension->FrameBufferPhysical.QuadPart,
+                         DeviceExtension->FirmwareFrameBufferPhysical.QuadPart,
+                         DeviceExtension->VramPhysical.QuadPart,
+                         (ULONGLONG)DeviceExtension->VramSize,
+                         DeviceExtension->HvsLptrsReg,
+                         (ULONG)DeviceExtension->HvsLptrsDead[0], (ULONG)DeviceExtension->HvsLptrsDead[1],
+                         Ctrl, LptrsC, LptrsD);
+            }
             return STATUS_UNSUCCESSFUL;
         }
     }
