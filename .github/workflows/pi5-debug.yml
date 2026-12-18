@@ -1,0 +1,192 @@
+name: Pi 5 debug build
+# Builds the Raspberry Pi arm64 Debug image exactly like the official CI (variant "official")
+# and once with Mesa built from source (variant "gallium"), and uploads the symbols needed
+# to resolve the crash addresses of a boot log.
+on:
+  push:
+    branches: [pi5-debug, pi5-fix, pi5-hvsdiag, pi5-debuglog, pi5-fix2, pi5-upstream]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        # pi5-hvsdiag only needs the Mesa-from-source image
+        variant: ${{ (github.ref_name == 'pi5-hvsdiag' || github.ref_name == 'pi5-debuglog' || github.ref_name == 'pi5-fix2' || github.ref_name == 'pi5-upstream') && fromJSON('["gallium"]') || fromJSON('["official", "gallium"]') }}
+      fail-fast: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      BUILD_TYPE: debug
+      LIVE_CD: false
+      CCACHE_KEY: ccache-pi5-${{ matrix.variant }}-
+    name: arm64 ${{ matrix.variant }}
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/lib/jvm /usr/local/share/powershell /usr/local/share/chromium
+        sudo docker system prune --all --force
+        df -h /
+
+    - name: Source checkout
+      uses: actions/checkout@v6
+
+    - name: Install host build tools
+      run: |
+        # The runner image lists Microsoft's package repository, which can refuse access; the build needs nothing from it.
+        sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo rm -f
+        # Every Ubuntu mirror can answer 503 for a minute or more; the whole install is retried after a pause.
+        for attempt in 1 2 3 4; do
+          if sudo apt-get update && sudo apt-get install -y cmake ninja-build flex bison ccache wget xz-utils tar python3-mako python3-yaml python3-packaging glslang-tools msitools; then
+            break
+          fi
+          if [ "$attempt" -eq 4 ]; then
+            exit 1
+          fi
+          sleep $((30 * attempt))
+        done
+
+    - name: Compute RosBE bootstrap SHA
+      id: rosbe_spec
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/LiberNT/libernt-build-toolchain/main/rosbe-unix-bootstrap.sh -o /tmp/rosbe-bootstrap.sh
+        echo "sha=$(sha1sum /tmp/rosbe-bootstrap.sh | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+    - name: Restore RosBE
+      id: cache_rosbe
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.local/opt/rosbe
+        key: rosbe-${{runner.os}}-${{steps.rosbe_spec.outputs.sha}}
+
+    - name: Install RosBE
+      if: ${{ steps.cache_rosbe.outputs.cache-hit != 'true' }}
+      run: |
+        # A release download can time out for minutes, longer than the bootstrap's own retries; it starts from a clean tree.
+        for attempt in 1 2 3 4; do
+          if sh /tmp/rosbe-bootstrap.sh; then
+            break
+          fi
+          if [ "$attempt" -eq 4 ]; then
+            exit 1
+          fi
+          sleep $((60 * attempt))
+        done
+
+    # Pull requests only restore: their caches filled the 10 GB store and evicted those of master
+    - name: Save RosBE
+      if: ${{ steps.cache_rosbe.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+      uses: actions/cache/save@v5
+      with:
+        path: ~/.local/opt/rosbe
+        key: rosbe-${{runner.os}}-${{steps.rosbe_spec.outputs.sha}}
+
+    - name: Restore ccache
+      id: ccache_restore
+      uses: actions/cache/restore@v5
+      with:
+        path: ccache
+        key: ${{env.CCACHE_KEY}}${{github.run_id}}-${{github.run_attempt}}
+        restore-keys: |
+          ${{env.CCACHE_KEY}}
+
+    - name: Set ccache settings
+      run: |
+        echo "CCACHE_BASEDIR=${{github.workspace}}" >> $GITHUB_ENV
+        echo "CCACHE_DIR=${{github.workspace}}/ccache" >> $GITHUB_ENV
+        echo "CCACHE_MAXSIZE=3G" >> $GITHUB_ENV
+        echo "CCACHE_COMPRESSLEVEL=10" >> $GITHUB_ENV
+        echo "CCACHE_SLOPPINESS=time_macros" >> $GITHUB_ENV
+        # The statistics printed after the build are this run's alone
+        CCACHE_DIR=${{github.workspace}}/ccache ccache -z
+
+    - name: Configure
+      id: configure
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        . "$HOME/.local/opt/rosbe/rosbe-env.sh"
+        FLAGS=""
+        [ "$BUILD_TYPE" = "release" ] && FLAGS="$FLAGS --release"
+        [ "clang" = "clang" ] && FLAGS="$FLAGS --clang"
+        [ "clang" = "gcc" ] && FLAGS="$FLAGS --gcc"
+        [ -n "profile_raspberry" ] && FLAGS="$FLAGS -DLNTCONFIG_PROFILE=profile_raspberry"
+        # The gallium variant takes the software D3D driver (softgpud3d) from the release payload: its ARM64X link fails when it is built from source
+        [ "${{matrix.variant}}" != "gallium" ] && FLAGS="$FLAGS -DMESA_SOFTGPU_D3D=ON"
+        # Variant "gallium": build Mesa from source so rpi5vc4d3d.dll (the D3D user-mode half of rpi5vc4) is in the image
+        [ "${{matrix.variant}}" = "gallium" ] && FLAGS="$FLAGS -DMESA_GALLIUM_FROM_SOURCE=ON -DMESA_LLVMPIPE_FROM_SOURCE=OFF"
+        [ "$BUILD_TYPE" = "release" ] && case "arm64" in i386|amd64) FLAGS="$FLAGS -DBOOTLOADER_WIM_RAMDISK=ON" ;; esac
+        [ "$BUILD_TYPE" = "release" ] && FLAGS="$FLAGS -DENABLE_LNTWEB=ON"
+        FLAGS="$FLAGS -DBOOTLOADER_DEBUG_PORT=FILE"
+        case "clang-arm64" in gcc-i386|clang-amd64) FLAGS="$FLAGS -DENABLE_RDPSERVER=ON -DRDPSERVER_FROM_SOURCE=ON" ;; esac
+        [ "$LIVE_CD" = "true" ] || FLAGS="$FLAGS -DPREINSTALL_IMAGE_SIZE_MB=4096"
+        ./configure.sh $FLAGS -a arm64 \
+          -DREACTOS_TARGET_NT=0xA00 \
+          -DENABLE_CCACHE=1
+        ENV_NAME=$([ "clang" = "clang" ] && echo Clang || echo GCC)
+        echo "outdir=output-$ENV_NAME-arm64-$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+
+    - name: Build submodules
+      run: |
+        . "$HOME/.local/opt/rosbe/rosbe-env.sh"
+        ninja -C ${{steps.configure.outputs.outdir}} submodules
+
+    - name: Build images
+      run: |
+        . "$HOME/.local/opt/rosbe/rosbe-env.sh"
+        TARGETS=liberntimg
+        [ "$LIVE_CD" = "true" ] && [ "$BUILD_TYPE" != "debug" ] && TARGETS=liberntiso
+        [ "arm64" = "i386" ] && [ "$BUILD_TYPE" != "debug" ] && TARGETS="$TARGETS liberntimg"
+        echo "IMAGE_TARGETS=$TARGETS" >> "$GITHUB_ENV"
+        ninja -C ${{steps.configure.outputs.outdir}} $TARGETS -k0
+
+    - name: Print ccache statistics
+      if: ${{ always() && steps.ccache_restore.outcome == 'success' }}
+      run: ccache -s
+
+    - name: Save ccache
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ccache
+        key: ${{ steps.ccache_restore.outputs.cache-primary-key }}
+
+    - name: Collect symbols
+      if: ${{ !cancelled() }}
+      run: |
+        OUT=${{steps.configure.outputs.outdir}}
+        mkdir -p "$RUNNER_TEMP/symbols"
+        for m in ntoskrnl.exe hal.dll rpi5vc4.sys dxgkrnl.sys win32k.sys ntfs.sys fltmgr.sys rpi5vc4um.dll dwm.exe d3d11.dll dxgi.dll; do
+          base=${m%.*}
+          find "$OUT" -type f \( -name "$m" -o -name "$base.pdb" \) -not -path '*/CMakeFiles/*' -print0 |
+            while IFS= read -r -d '' f; do
+              d="$RUNNER_TEMP/symbols/$(dirname "${f#$OUT/}")"
+              mkdir -p "$d" && cp "$f" "$d/"
+            done
+        done
+        find "$RUNNER_TEMP/symbols" -type f | sort
+        git rev-parse HEAD > "$RUNNER_TEMP/symbols/commit.txt"
+
+    - name: Upload symbols
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: symbols-arm64-${{ matrix.variant }}
+        path: ${{ runner.temp }}/symbols
+
+    - name: Upload LiberNT.img
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: LiberNT-img-arm64-${{ matrix.variant }}
+        path: ${{steps.configure.outputs.outdir}}/LiberNT.img
