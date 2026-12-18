@@ -137,9 +137,12 @@ Rpi5HvsBuildPlane(
 
     if (Opaque)
     {
-        /* Force a fixed, fully-opaque alpha: the source alpha byte is ignored. */
-        AlphaMask = RPI5_HVS_CTL0_ALPHA_MASK_FIXED;
-        Ctl2 = RPI5_HVS_CTL2_ALPHA_OPAQUE << RPI5_HVS_CTL2_ALPHA_VALUE_SHIFT;
+        /* Force a fixed, fully-opaque alpha: the source alpha byte is ignored.
+         * This is how the firmware encodes its own primary plane on the Pi 5:
+         * no CTL0 alpha mask, CTL2 ALPHA_MODE fixed with alpha 0xfff. */
+        AlphaMask = RPI5_HVS_CTL0_ALPHA_MASK_NONE;
+        Ctl2 = RPI5_HVS_CTL2_ALPHA_MODE_FIXED |
+               (RPI5_HVS_CTL2_ALPHA_OPAQUE << RPI5_HVS_CTL2_ALPHA_VALUE_SHIFT);
     }
     else
     {
