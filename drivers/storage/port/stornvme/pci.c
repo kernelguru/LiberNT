@@ -172,18 +172,44 @@ NvmeFindAdapter(_In_ PVOID DeviceExtension,
                                                  AccessRange->RangeStart,
                                                  AccessRange->RangeLength,
                                                  FALSE);
+    /* DEBUG LOG BUILD (Pi 5 NVMe): where BAR0 is and what the mapping returns. */
+    {
+        ULONG Cfg[16];
+
+        RtlZeroMemory(Cfg, sizeof(Cfg));
+        StorPortGetBusData(Device, PCIConfiguration, Device->SystemIoBusNumber,
+                           Device->SlotNumber, Cfg, sizeof(Cfg));
+        DPRINT1("stornvme: DIAG bus %lu slot %lx id %08lx cmd/status %08lx class %08lx bar0 %08lx bar1 %08lx\n",
+                Device->SystemIoBusNumber, Device->SlotNumber, Cfg[0], Cfg[1], Cfg[2], Cfg[4], Cfg[5]);
+        DPRINT1("stornvme: DIAG range %I64x len %lx inmem %u iftype %u mapped %p\n",
+                AccessRange->RangeStart.QuadPart, AccessRange->RangeLength,
+                AccessRange->RangeInMemory, ConfigInfo->AdapterInterfaceType, Device->Bar0);
+    }
     if (Device->Bar0 == NULL)
         return SP_RETURN_ERROR;
 
     CapLow = NvmeReadRegister(Device, NVME_REG_CAP);
     CapHigh = NvmeReadRegister(Device, NVME_REG_CAP + 4);
     Device->Version = NvmeReadRegister(Device, NVME_REG_VS);
+    DPRINT1("stornvme: DIAG CAP %08lx:%08lx VS %08lx CC %08lx CSTS %08lx\n",
+            CapHigh, CapLow, Device->Version,
+            NvmeReadRegister(Device, 0x14), NvmeReadRegister(Device, 0x1c));
     Device->DoorbellStride = 4 << NVME_CAP_HIGH_DSTRD(CapHigh);
-    if ((NVME_CAP_HIGH_CSS(CapHigh) & 1) == 0 ||
-        NVME_CAP_HIGH_MPSMIN(CapHigh) > PAGE_SHIFT - 12 ||
+    if (CapLow == 0xFFFFFFFF && CapHigh == 0xFFFFFFFF)
+    {
+        DPRINT1("stornvme: BAR0 reads all-ones: registers not reachable at this address\n");
+        return SP_RETURN_ERROR;
+    }
+    if ((NVME_CAP_HIGH_CSS(CapHigh) & 1) == 0)
+    {
+        DPRINT1("stornvme: controller reports no NVM command set (CAP.CSS %lx)\n", NVME_CAP_HIGH_CSS(CapHigh));
+        return SP_RETURN_ERROR;
+    }
+    if (NVME_CAP_HIGH_MPSMIN(CapHigh) > PAGE_SHIFT - 12 ||
         NVME_CAP_HIGH_MPSMAX(CapHigh) < PAGE_SHIFT - 12)
     {
-        DPRINT1("stornvme: controller does not support the NVM command set with %lu-byte pages\n", PAGE_SIZE);
+        DPRINT1("stornvme: controller page sizes %lu..%lu KB exclude %lu-byte pages\n",
+                4UL << NVME_CAP_HIGH_MPSMIN(CapHigh), 4UL << NVME_CAP_HIGH_MPSMAX(CapHigh), PAGE_SIZE);
         return SP_RETURN_ERROR;
     }
 

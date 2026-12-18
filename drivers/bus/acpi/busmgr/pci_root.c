@@ -437,6 +437,37 @@ AcpiPciRootProcessResource(
     _Inout_ PHAL_ACPI_PCI_ROOT_INFO RootInfo,
     _In_ const ACPI_RESOURCE *Resource)
 {
+    /* DEBUG LOG BUILD (Pi 5 NVMe): every _CRS entry of a PCI root bridge. */
+    if (Resource->Type == ACPI_RESOURCE_TYPE_ADDRESS16 ||
+        Resource->Type == ACPI_RESOURCE_TYPE_ADDRESS32 ||
+        Resource->Type == ACPI_RESOURCE_TYPE_ADDRESS64)
+    {
+        ACPI_RESOURCE_ADDRESS64 A64;
+
+        if (ACPI_SUCCESS(AcpiResourceToAddress64((ACPI_RESOURCE *)Resource, &A64)))
+        {
+            DPRINT1("ACPI: PCI root seg %lu _CRS type %u restype %u %s min %I64x max %I64x len %I64x xlat %I64x\n",
+                    RootInfo->Segment, Resource->Type, A64.ResourceType,
+                    A64.ProducerConsumer == ACPI_CONSUMER ? "CONSUMER" : "producer",
+                    A64.Address.Minimum, A64.Address.Maximum,
+                    A64.Address.AddressLength, A64.Address.TranslationOffset);
+        }
+    }
+    else if (Resource->Type == ACPI_RESOURCE_TYPE_EXTENDED_ADDRESS64)
+    {
+        const ACPI_RESOURCE_EXTENDED_ADDRESS64 *E = &Resource->Data.ExtAddress64;
+
+        DPRINT1("ACPI: PCI root seg %lu _CRS ext64 restype %u %s min %I64x max %I64x len %I64x xlat %I64x\n",
+                RootInfo->Segment, E->ResourceType,
+                E->ProducerConsumer == ACPI_CONSUMER ? "CONSUMER" : "producer",
+                E->Address.Minimum, E->Address.Maximum,
+                E->Address.AddressLength, E->Address.TranslationOffset);
+    }
+    else
+    {
+        DPRINT1("ACPI: PCI root seg %lu _CRS type %u\n", RootInfo->Segment, Resource->Type);
+    }
+
     switch (Resource->Type)
     {
         case ACPI_RESOURCE_TYPE_ADDRESS16:
