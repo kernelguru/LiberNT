@@ -811,4 +811,12 @@ VOID APIENTRY Rpi5Vc4DdiSystemDisplayWrite(
     _In_ UINT PositionX,
     _In_ UINT PositionY);
 
+/*
+ * DEBUG LOG BUILD: plain DbgPrint is filtered at DPFLTR_INFO_LEVEL and never
+ * reaches the boot log; route the driver's own diagnostics to the level that
+ * DPRINT1 uses so they are recorded.
+ */
+#undef DbgPrint
+#define DbgPrint(...) DbgPrintEx(101, 0, __VA_ARGS__)
+
 #endif /* _RPI5VC4_PCH_ */

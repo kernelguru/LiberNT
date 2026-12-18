@@ -1081,6 +1081,38 @@ BOOL CreateDevice(IDXGIAdapter1 **Selected)
                     SkippedOwner = TRUE;
                 }
             }
+            {
+                /* DEBUG LOG BUILD: why each adapter is or is not chosen. */
+                char AdapterName[96] = "";
+                char Line[320];
+                WideCharToMultiByte(CP_UTF8, 0, Desc.Description, -1, AdapterName, sizeof(AdapterName), NULL, NULL);
+                AdapterName[sizeof(AdapterName) - 1] = 0;
+                BOOL Native = SUCCEEDED(Status) ? HasNativeDriver(Desc.AdapterLuid) : FALSE;
+                BOOL Attached = FALSE, SameMonitor = FALSE, ScansOut = FALSE;
+                for (ULONG OutputIndex = 0;; ++OutputIndex)
+                {
+                    IDXGIOutput *Output = NULL;
+                    if (Adapter->EnumOutputs(OutputIndex, &Output) != S_OK)
+                        break;
+                    DXGI_OUTPUT_DESC OutputDesc = {};
+                    if (SUCCEEDED(Output->GetDesc(&OutputDesc)))
+                    {
+                        Attached |= OutputDesc.AttachedToDesktop;
+                        SameMonitor |= OutputDesc.Monitor == Monitor;
+                        ScansOut |= ScansOutOutput(OutputDesc.DeviceName, Desc.AdapterLuid);
+                    }
+                    Release(Output);
+                }
+                _snprintf(Line, sizeof(Line),
+                          "DWM: TRACE adapter pass=%lu index=%lu '%s' vendor=%04x device=%04x luid=%08lx-%08lx "
+                          "software=%d native=%d dedicated=%Iu attached=%d sameMonitor=%d scansOut=%d -> owns=%d skipped=%d\n",
+                          Pass, Index, AdapterName, Desc.VendorId, Desc.DeviceId,
+                          (ULONG)Desc.AdapterLuid.HighPart, Desc.AdapterLuid.LowPart,
+                          IsSoftware, Native, (SIZE_T)Desc.DedicatedVideoMemory, Attached, SameMonitor, ScansOut,
+                          OwnsOutput, SkippedOwner);
+                Line[sizeof(Line) - 1] = 0;
+                DwmGpuLog(Line);
+            }
             if (OwnsOutput)
             {
                 const D3D_FEATURE_LEVEL Levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
