@@ -127,8 +127,8 @@ jobs:
         [ "$BUILD_TYPE" = "release" ] && case "arm64" in i386|amd64) FLAGS="$FLAGS -DBOOTLOADER_WIM_RAMDISK=ON" ;; esac
         [ "$BUILD_TYPE" = "release" ] && FLAGS="$FLAGS -DENABLE_LNTWEB=ON"
         FLAGS="$FLAGS -DBOOTLOADER_DEBUG_PORT=FILE"
-        # Remote Desktop server on the Pi too, with OpenSSL and FreeRDP from the release payload
-        FLAGS="$FLAGS -DENABLE_RDPSERVER=ON"
+        # Remote Desktop server on the Pi too, OpenSSL and FreeRDP built from source (no arm64 payload is published)
+        FLAGS="$FLAGS -DENABLE_RDPSERVER=ON -DRDPSERVER_FROM_SOURCE=ON"
         [ "$LIVE_CD" = "true" ] || FLAGS="$FLAGS -DPREINSTALL_IMAGE_SIZE_MB=4096"
         ./configure.sh $FLAGS -a arm64 \
           -DREACTOS_TARGET_NT=0xA00 \
