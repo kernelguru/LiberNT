@@ -39,6 +39,18 @@
 #define RPI5_HVS_STATUS_C               0x44    /* SCALER6_DISP0_STATUS */
 #define RPI5_HVS_ACTIVE_DL_C            0x48    /* SCALER6_DISP0_DL */
 #define RPI5_HVS_LPTRS_D                0x110   /* SCALER6D_DISP0_LPTRS (D-step) */
+/* C-step DISP1 and DISP2 follow DISP0 with a 0x20 stride (STATUS at +8, DL at
+ * +0xc). With a monitor on the HDMI port away from USB-C the firmware scans
+ * out through DISP1. */
+#define RPI5_HVS_LPTRS_C1               0x5c    /* SCALER6_DISP1_LPTRS */
+#define RPI5_HVS_LPTRS_C2               0x7c    /* SCALER6_DISP2_LPTRS */
+/* An unset channel (0) means DISP0, as before DISP1/DISP2 were probed. */
+#define RPI5_HVS_STATUS_FOR(Lptrs)                                   \
+    ((Lptrs) == RPI5_HVS_LPTRS_D ? RPI5_HVS_STATUS_D :               \
+     (Lptrs) == 0 ? RPI5_HVS_STATUS_C : (Lptrs) + 8)
+#define RPI5_HVS_ACTIVE_DL_FOR(Lptrs)                                \
+    ((Lptrs) == RPI5_HVS_LPTRS_D ? RPI5_HVS_ACTIVE_DL_D :            \
+     (Lptrs) == 0 ? RPI5_HVS_ACTIVE_DL_C : (Lptrs) + 0xc)
 #define RPI5_HVS_STATUS_D               0x118   /* SCALER6D_DISP0_STATUS */
 #define RPI5_HVS_ACTIVE_DL_D            0x11c   /* SCALER6D_DISP0_DL */
 #define RPI5_HVS_LPTRS_HEAD_MASK        0xfffu  /* HEADE: dword index of list head */
