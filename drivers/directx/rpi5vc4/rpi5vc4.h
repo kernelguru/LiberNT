@@ -469,7 +469,7 @@ struct _RPI5VC4_DEVICE_EXTENSION
     volatile LONG V3dIsrMasked;
     LONG V3dTdrPrints;
     LONG V3dQmaPrints;
-    UCHAR HvsLptrsDead[2];
+    UCHAR HvsLptrsDead[4];
     LONG V3dOomPrints;
     ULONG V3dResetCount;
 
