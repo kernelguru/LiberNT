@@ -3249,6 +3249,100 @@ DxgkpQueryAdapterPciLocation(
 }
 
 /*
+ * Device IDs of an adapter that is not on PCI, taken from its ACPI hardware ID
+ * the way Windows reports ACPI-enumerated GPUs: the vendor part of the ID as up
+ * to four ASCII characters packed little-endian into VendorID (an Adreno
+ * reports 0x4D4F4351, "QCOM"), the hexadecimal product part as DeviceID.
+ * "ACPI\VEN_xxxx&DEV_yyyy" and the plain "ACPI\XXXXyyyy" and PNP
+ * "ACPI\XXXyyyy" forms are understood.
+ */
+static NTSTATUS
+DxgkpQueryAdapterAcpiIds(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_ D3DKMT_DEVICE_IDS *DeviceIds)
+{
+    WCHAR HardwareId[256];
+    ULONG ResultLength = 0;
+    PCWSTR Id, Vendor, Device;
+    ULONG VendorChars = 0, DeviceChars = 0, Index;
+    UINT VendorId = 0, DeviceId = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+    ASSERT(Adapter != NULL);
+    ASSERT(DeviceIds != NULL);
+
+    RtlZeroMemory(DeviceIds, sizeof(*DeviceIds));
+    if (Adapter->PhysicalDeviceObject == NULL)
+        return STATUS_NOT_SUPPORTED;
+
+    /* The property is a REG_MULTI_SZ; only its first, most specific ID is used. */
+    RtlZeroMemory(HardwareId, sizeof(HardwareId));
+    Status = IoGetDeviceProperty(Adapter->PhysicalDeviceObject, DevicePropertyHardwareID,
+                                 sizeof(HardwareId) - sizeof(WCHAR), HardwareId, &ResultLength);
+    if (!NT_SUCCESS(Status))
+        return STATUS_NOT_SUPPORTED;
+    HardwareId[RTL_NUMBER_OF(HardwareId) - 1] = UNICODE_NULL;
+    if (_wcsnicmp(HardwareId, L"ACPI\\", 5) != 0)
+        return STATUS_NOT_SUPPORTED;
+    Id = HardwareId + 5;
+
+    if (_wcsnicmp(Id, L"VEN_", 4) == 0)
+    {
+        Vendor = Id + 4;
+        while (VendorChars < 4 && Vendor[VendorChars] != UNICODE_NULL && Vendor[VendorChars] != L'&')
+            VendorChars++;
+        Device = wcsstr(Vendor, L"&DEV_");
+        if (Device == NULL)
+            return STATUS_NOT_SUPPORTED;
+        Device += 5;
+    }
+    else
+    {
+        Vendor = Id;
+        while (VendorChars < 4 &&
+               ((Vendor[VendorChars] >= L'A' && Vendor[VendorChars] <= L'Z') ||
+                (Vendor[VendorChars] >= L'a' && Vendor[VendorChars] <= L'z') ||
+                Vendor[VendorChars] == L'_'))
+        {
+            VendorChars++;
+        }
+        Device = Vendor + VendorChars;
+    }
+    if (VendorChars < 3)
+        return STATUS_NOT_SUPPORTED;
+    ASSERT(VendorChars <= 4);
+    for (Index = 0; Index < VendorChars; Index++)
+        VendorId |= (UINT)(UCHAR)Vendor[Index] << (8 * Index);
+
+    while (DeviceChars < 8)
+    {
+        WCHAR C = Device[DeviceChars];
+        UINT Digit;
+
+        if (C >= L'0' && C <= L'9')
+            Digit = C - L'0';
+        else if (C >= L'A' && C <= L'F')
+            Digit = C - L'A' + 10;
+        else if (C >= L'a' && C <= L'f')
+            Digit = C - L'a' + 10;
+        else
+            break;
+        DeviceId = (DeviceId << 4) | Digit;
+        DeviceChars++;
+    }
+    if (VendorId == 0 || DeviceChars == 0)
+        return STATUS_NOT_SUPPORTED;
+
+    DeviceIds->VendorID = VendorId;
+    DeviceIds->DeviceID = DeviceId;
+    DeviceIds->BusType = ACPIBus;
+    DPRINT("DXGKRNL: adapter %p ACPI IDs from '%S': vendor %08x device %04x\n",
+           Adapter, HardwareId, VendorId, DeviceId);
+    return STATUS_SUCCESS;
+}
+
+/*
  * Vendor and device identity out of PCI config space.  A config read that comes
  * back all-ones is the bus reporting "nothing is there", not a device with
  * vendor 0xFFFF -- returning it as an ID would name a device that cannot exist.
@@ -3268,6 +3362,8 @@ DxgkpQueryAdapterDeviceIds(
 
     RtlZeroMemory(DeviceIds, sizeof(*DeviceIds));
     Status = DxgkpQueryAdapterPciLocation(Adapter, &Address);
+    if (Status == STATUS_NOT_SUPPORTED)
+        return DxgkpQueryAdapterAcpiIds(Adapter, DeviceIds);
     if (!NT_SUCCESS(Status))
         return Status;
 
