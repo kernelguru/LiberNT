@@ -427,6 +427,36 @@ Rpi5HvsFrameAdvanced(
     return Current != Retired;
 }
 
+/* DEBUG LOG BUILD: HVS channel registers and 20 display-list words at Head. */
+static VOID
+Rpi5HvsTraceDump(
+    _In_ PVOID HvsBase,
+    _In_ PCSTR Tag,
+    _In_ ULONG Head)
+{
+    static LONG Budget = 400;
+    volatile ULONG *Dl = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
+    ULONG W[20], k, Words = Rpi5HvsGetDlistDwords(HvsBase);
+
+    if (InterlockedDecrement(&Budget) < 0)
+        return;
+    for (k = 0; k < 20; k++)
+        W[k] = (Head + k < Words) ? READ_REGISTER_ULONG((PULONG)&Dl[Head + k]) : 0xdeadbeef;
+    DbgPrint("RPI5VC4: DUMP %s head=%lu lptrsC=%08lx lptrsD=%08lx activeC=%08lx activeD=%08lx "
+             "statC=%08lx statD=%08lx\n",
+             Tag, Head,
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_LPTRS_C)),
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_LPTRS_D)),
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_ACTIVE_DL_C)),
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_ACTIVE_DL_D)),
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_STATUS_C)),
+             READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_STATUS_D)));
+    DbgPrint("RPI5VC4: DUMP %s words %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx "
+             "%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n", Tag,
+             W[0], W[1], W[2], W[3], W[4], W[5], W[6], W[7], W[8], W[9],
+             W[10], W[11], W[12], W[13], W[14], W[15], W[16], W[17], W[18], W[19]);
+}
+
 static BOOLEAN
 Rpi5HvsChoosePrivateSlot(
     _Inout_ PRPI5VC4_DEVICE_EXTENSION DeviceExtension,
@@ -658,6 +688,7 @@ Rpi5HvsInstallScanoutLocked(
     LptrsVal = (LptrsVal & ~RPI5_HVS_LPTRS_HEAD_MASK) | Slot;
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + LptrsReg), LptrsVal);
     DeviceExtension->HvsActivePrivateSlot = Slot;
+    Rpi5HvsTraceDump(HvsBase, "takeover", Slot);
 
     RPI5_HVS_DIAG(DeviceExtension,
                   "RPI5VC4: takeover OK reg=0x%03lx head=%lu fb=%02lx:%08lx "
@@ -916,6 +947,7 @@ Rpi5HvsInstallPlaneListUnlocked(
     LptrsVal = (LptrsVal & ~RPI5_HVS_LPTRS_HEAD_MASK) | Slot;
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + LptrsReg), LptrsVal);
     DeviceExtension->HvsActivePrivateSlot = Slot;
+    Rpi5HvsTraceDump(HvsBase, Count > 1 ? "planes" : "flip", Slot);
     DeviceExtension->HvsLptrsReg = LptrsReg;
     DeviceExtension->HvsLptrsVal = LptrsVal;
     DeviceExtension->HvsPlaneCount = 0;
@@ -1032,6 +1064,7 @@ Rpi5HvsFlipScanoutUnlocked(
                       (ULONG)(CurrentPhys & 0xffffffff),
                       (ULONG)((Phys >> 32) & 0xff),
                       (ULONG)(Phys & 0xffffffff));
+        Rpi5HvsTraceDump(HvsBase, "flip-mismatch", Head);
         { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
     }
 
@@ -1159,6 +1192,7 @@ Rpi5HvsWaitForScanout(
             /* A timeout is not proof that the old primary can be reused. */
             DbgPrint("RPI5VC4: scanout latch timeout head=%lu target=%I64x\n",
                      Head, Address.QuadPart);
+            Rpi5HvsTraceDump(Base, "latch-timeout", Head);
             DeviceExtension->HvsFlipBroken = TRUE;
             { RPI5_HVS_TRACE_FAIL(); return FALSE; }
         }
