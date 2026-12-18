@@ -83,6 +83,7 @@
  * the premultiplied-alpha bit and the fixed alpha property value.
  */
 #define RPI5_HVS_CTL2_ALPHA_PREMULT     (1u << 29)
+#define RPI5_HVS_CTL2_ALPHA_MODE_FIXED  (1u << 30)  /* ALPHA_MODE 31:30 = 1: fixed alpha */
 #define RPI5_HVS_CTL2_ALPHA_VALUE_SHIFT 4
 #define RPI5_HVS_CTL2_ALPHA_OPAQUE      0xfffu
 
