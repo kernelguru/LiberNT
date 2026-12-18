@@ -307,7 +307,8 @@ Rpi5HvsSelectHead(
 {
     volatile ULONG *Dlist =
         (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
-    ULONG Regs[2] = { RPI5_HVS_LPTRS_D, RPI5_HVS_LPTRS_C };
+    ULONG Regs[4] = { RPI5_HVS_LPTRS_D, RPI5_HVS_LPTRS_C,
+                      RPI5_HVS_LPTRS_C1, RPI5_HVS_LPTRS_C2 };
     ULONG Control;
     ULONG DlistDwords;
     ULONG BestReg = 0, BestVal = 0, BestHead = 0;
@@ -324,7 +325,8 @@ Rpi5HvsSelectHead(
 
     DlistDwords = Rpi5HvsGetDlistDwords(HvsBase);
 
-    for (i = 0; i < 2; i++)
+    C_ASSERT(RTL_NUMBER_OF(Regs) <= RTL_NUMBER_OF(DeviceExtension->HvsLptrsDead));
+    for (i = 0; i < RTL_NUMBER_OF(Regs); i++)
     {
         ULONG Val, Head;
         ULONG Ctl0, Ptr1;
@@ -413,16 +415,8 @@ Rpi5HvsChoosePrivateSlot(
     ULONG Offset;
     UCHAR Frame;
 
-    if (LptrsReg == RPI5_HVS_LPTRS_D)
-    {
-        StatusReg = RPI5_HVS_STATUS_D;
-        ActiveReg = RPI5_HVS_ACTIVE_DL_D;
-    }
-    else
-    {
-        StatusReg = RPI5_HVS_STATUS_C;
-        ActiveReg = RPI5_HVS_ACTIVE_DL_C;
-    }
+    StatusReg = RPI5_HVS_STATUS_FOR(LptrsReg);
+    ActiveReg = RPI5_HVS_ACTIVE_DL_FOR(LptrsReg);
 
     Frame = (UCHAR)((READ_REGISTER_ULONG(
         (PULONG)((PUCHAR)HvsBase + StatusReg)) >>
@@ -486,9 +480,7 @@ Rpi5HvsRetirePrivateSlot(
     if (Index >= RPI5VC4_HVS_PRIVATE_SLOT_COUNT)
         return;
 
-    StatusReg = LptrsReg == RPI5_HVS_LPTRS_D
-                    ? RPI5_HVS_STATUS_D
-                    : RPI5_HVS_STATUS_C;
+    StatusReg = RPI5_HVS_STATUS_FOR(LptrsReg);
     Frame = (UCHAR)((READ_REGISTER_ULONG(
         (PULONG)((PUCHAR)HvsBase + StatusReg)) >>
         RPI5_HVS_STATUS_FRAME_SHIFT) & RPI5_HVS_STATUS_FRAME_MASK);
@@ -626,6 +618,8 @@ Rpi5HvsInstallScanoutLocked(
     LptrsVal = (LptrsVal & ~RPI5_HVS_LPTRS_HEAD_MASK) | Slot;
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + LptrsReg), LptrsVal);
     DeviceExtension->HvsActivePrivateSlot = Slot;
+    /* Flips must follow the channel this list was installed on. */
+    DeviceExtension->HvsLptrsReg = LptrsReg;
 
     RPI5_HVS_DIAG(DeviceExtension,
                   "RPI5VC4: takeover OK reg=0x%03lx head=%lu fb=%02lx:%08lx "
@@ -761,7 +755,13 @@ Rpi5HvsInstallPlaneListUnlocked(
 
     Control = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_REG_CONTROL));
     LptrsD = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_LPTRS_D));
-    if (LptrsD != 0xffffffff && LptrsD != 0)
+    if (DeviceExtension->HvsLptrsReg != 0)
+    {
+        /* Stay on the channel the takeover validated (DISP0, DISP1 or DISP2). */
+        LptrsReg = DeviceExtension->HvsLptrsReg;
+        LptrsVal = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + LptrsReg));
+    }
+    else if (LptrsD != 0xffffffff && LptrsD != 0)
     {
         LptrsReg = RPI5_HVS_LPTRS_D;
         LptrsVal = LptrsD;
@@ -1058,8 +1058,7 @@ Rpi5HvsQueryScanoutAddress(
 
     Dlist = (volatile ULONG *)((PUCHAR)Base + RPI5_HVS_DLIST_OFFSET);
     Words = Rpi5HvsGetDlistDwords(Base);
-    ActiveReg = DeviceExtension->HvsLptrsReg == RPI5_HVS_LPTRS_D ?
-                    RPI5_HVS_ACTIVE_DL_D : RPI5_HVS_ACTIVE_DL_C;
+    ActiveReg = RPI5_HVS_ACTIVE_DL_FOR(DeviceExtension->HvsLptrsReg);
     Head = READ_REGISTER_ULONG((PULONG)((PUCHAR)Base + ActiveReg)) &
                RPI5_HVS_LPTRS_HEAD_MASK;
     if (Words <= 6 || Head >= Words - 6 ||
@@ -1100,8 +1099,7 @@ Rpi5HvsWaitForScanout(
 
     Dlist = (volatile ULONG *)((PUCHAR)Base + RPI5_HVS_DLIST_OFFSET);
     Words = Rpi5HvsGetDlistDwords(Base);
-    ActiveReg = DeviceExtension->HvsLptrsReg == RPI5_HVS_LPTRS_D ?
-                    RPI5_HVS_ACTIVE_DL_D : RPI5_HVS_ACTIVE_DL_C;
+    ActiveReg = RPI5_HVS_ACTIVE_DL_FOR(DeviceExtension->HvsLptrsReg);
     Interval.QuadPart = -10000;
     for (;;)
     {
