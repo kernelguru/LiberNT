@@ -30,6 +30,7 @@
 #include "vidmm.h"
 #include "vidsch.h"
 #include "d3dkmt.h"
+#include <wdmguid.h>
 #include "keyedmutex.h"
 #include "vidpn.h"
 #include "present.h"
@@ -3203,6 +3204,22 @@ DxgkpQueryAdapterPciLocation(
     RtlZeroMemory(Address, sizeof(*Address));
     if (Adapter->PhysicalDeviceObject == NULL)
         return STATUS_NOT_SUPPORTED;
+
+    /*
+     * Only an adapter on PCI has a PCI location.  An ACPI-enumerated one, such
+     * as the Raspberry Pi 5 VideoCore VII, still answers BusNumber and Address
+     * -- with 0 and 0 -- and a config read there reaches whatever segment 0
+     * bus 0 device 0 is.  On the Pi 5 that is a PCIe controller with no link,
+     * and the read raises an SError.
+     */
+    {
+        GUID BusType;
+
+        Status = IoGetDeviceProperty(Adapter->PhysicalDeviceObject, DevicePropertyBusTypeGuid,
+                                     sizeof(BusType), &BusType, &ResultLength);
+        if (!NT_SUCCESS(Status) || !IsEqualGUID(&BusType, &GUID_BUS_TYPE_PCI))
+            return STATUS_NOT_SUPPORTED;
+    }
 
     /*
      * A root-enumerated adapter -- every software one in this tree -- sits on no
