@@ -343,7 +343,11 @@ Rpi5HvsSelectHead(
         Val = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + Regs[i]));
         Head = Val & RPI5_HVS_LPTRS_HEAD_MASK;
 
-        if (Val == 0xffffffff || Head == 0 ||
+        /* Head 0 is a real list on the D-step (the firmware puts DISP0's
+         * list at the start of the display-list RAM); it is only taken when
+         * the plane there is valid and scans out the expected buffer, see
+         * below, since an unprogrammed register reads 0 too. */
+        if (Val == 0xffffffff ||
             Head + RPI5_HVS_PLANE_DWORDS >= DlistDwords)
         {
             if (Val == 0xffffffff &&
@@ -360,6 +364,29 @@ Rpi5HvsSelectHead(
         Ptr1 = READ_REGISTER_ULONG((PULONG)&Dlist[Head + 6]);
         Valid = (Ctl0 & RPI5_HVS_CTL0_VALID) != 0;
         Matches = Valid && (Ptr1 == ExpectPtr1A || Ptr1 == ExpectPtr1B);
+
+        {
+            /* DEBUG LOG BUILD: dump the start of the list once per channel. */
+            static LONG Dumped[2];
+            if (InterlockedCompareExchange(&Dumped[i], 1, 0) == 0)
+            {
+                ULONG W[RPI5_HVS_PLANE_DWORDS], k;
+                for (k = 0; k < RPI5_HVS_PLANE_DWORDS; k++)
+                    W[k] = READ_REGISTER_ULONG((PULONG)&Dlist[Head + k]);
+                DbgPrint("RPI5VC4: TRACE dlist@%lu (LPTRS@0x%03lx, expect %08lx/%08lx): "
+                         "%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+                         Head, Regs[i], ExpectPtr1A, ExpectPtr1B,
+                         W[0], W[1], W[2], W[3], W[4], W[5], W[6], W[7], W[8]);
+            }
+        }
+
+        if (Head == 0 && !Matches)
+        {
+            RPI5_HVS_DIAG(DeviceExtension,
+                          "RPI5VC4: LPTRS@0x%03lx head=0 ctl0=%08lx ptr1=%08lx does not "
+                          "scan out the expected buffer (skip)\n", Regs[i], Ctl0, Ptr1);
+            continue;
+        }
 
         RPI5_HVS_DIAG(DeviceExtension,
                       "RPI5VC4: LPTRS@0x%03lx=%08lx head=%lu ctl0=%08lx "

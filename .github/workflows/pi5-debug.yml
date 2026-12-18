@@ -4,7 +4,7 @@ name: Pi 5 debug build
 # to resolve the crash addresses of a boot log.
 on:
   push:
-    branches: [pi5-debug, pi5-fix, pi5-hvsdiag, pi5-debuglog]
+    branches: [pi5-debug, pi5-fix, pi5-hvsdiag, pi5-debuglog, pi5-fix2]
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       matrix:
         # pi5-hvsdiag only needs the Mesa-from-source image
-        variant: ${{ (github.ref_name == 'pi5-hvsdiag' || github.ref_name == 'pi5-debuglog') && fromJSON('["gallium"]') || fromJSON('["official", "gallium"]') }}
+        variant: ${{ (github.ref_name == 'pi5-hvsdiag' || github.ref_name == 'pi5-debuglog' || github.ref_name == 'pi5-fix2') && fromJSON('["gallium"]') || fromJSON('["official", "gallium"]') }}
       fail-fast: false
     runs-on: ubuntu-24.04
     timeout-minutes: 360
