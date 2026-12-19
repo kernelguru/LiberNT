@@ -343,6 +343,14 @@ PopGracefulShutdown(
     PopRecordShutdownTime();
     CmShutdownSystem();
 
+    /* DEBUG LOG BUILD (Pi 5): a HAL that can halt the board does so after
+     * 15 s if the rest of the shutdown hangs. Private class, see halarm64.c. */
+    if (PopShutdownAction != PowerActionShutdownReset)
+    {
+        ULONG WatchdogSeconds = 15;
+        HalSetSystemInformation((HAL_SET_INFORMATION_CLASS)0x7F01, sizeof(WatchdogSeconds), &WatchdogSeconds);
+    }
+
     DPRINT1("Shutdown: closing the boot log\n");
     KdShutdownBootLog();
     KdStopPrintWriter();

@@ -1151,6 +1151,10 @@ HaliQuerySystemInformation(
     }
 }
 
+/* DEBUG LOG BUILD: private HalSetSystemInformation class, also in poshutdown.c */
+#define HAL_SET_SHUTDOWN_WATCHDOG  ((HAL_SET_INFORMATION_CLASS)0x7F01)
+static NTSTATUS HalpRpi5SetShutdownWatchdog(_In_ ULONG BufferSize, _In_ PVOID Buffer);
+
 NTSTATUS
 NTAPI
 HaliSetSystemInformation(
@@ -1163,6 +1167,8 @@ HaliSetSystemInformation(
 
     if (InformationClass == HalRegisterSecondaryInterruptInterface)
         return HalpSecondaryRegisterInterface(BufferSize, Buffer);
+    if (InformationClass == HAL_SET_SHUTDOWN_WATCHDOG)
+        return HalpRpi5SetShutdownWatchdog(BufferSize, Buffer);
     DPRINT1("[arm64][HAL] HaliSetSystemInformation: Unhandled class %d\n", InformationClass);
     return STATUS_NOT_IMPLEMENTED;
 }
@@ -7428,6 +7434,7 @@ IoMapTransfer(
 #define RPI5_PM_RSTS_PARTITION_CLR 0xFFFFFAAA
 #define RPI5_PM_RSTS_HALT          0x00000555   /* partition 63 */
 #define RPI5_MADT_SIGNATURE        0x43495041   /* "APIC" */
+#define RPI5_PM_WDOG_TIME_MAX      0x000FFFFF   /* about 16 s */
 
 static volatile ULONG *HalpRpi5PmBase;
 
@@ -7450,30 +7457,68 @@ HalpArm64InitRpi5PowerOff(VOID)
             HalpRpi5PmBase ? READ_REGISTER_ULONG((PULONG)((PUCHAR)HalpRpi5PmBase + RPI5_PM_RSTS)) : 0);
 }
 
-static VOID
-HalpRpi5Halt(VOID)
+/* Arm a watchdog reset into the firmware's halt state after Ticks (65536 per second). */
+static BOOLEAN
+HalpRpi5ArmHaltWatchdog(
+    _In_ ULONG Ticks)
 {
     PUCHAR Pm = (PUCHAR)HalpRpi5PmBase;
     ULONG Value;
 
     if (Pm == NULL)
-        return;
+        return FALSE;
 
-    DPRINT1("[arm64][HAL] Raspberry Pi 5: halting through the PM watchdog\n");
+    ASSERT(Ticks != 0 && Ticks <= RPI5_PM_WDOG_TIME_MAX);
     Value = READ_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS));
     Value = (Value & RPI5_PM_RSTS_PARTITION_CLR) | RPI5_PM_PASSWORD | RPI5_PM_RSTS_HALT;
     WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS), Value);
 
-    /* Watchdog timeout of 10 ticks (about 150 us), then a full reset. */
-    WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_WDOG), RPI5_PM_PASSWORD | 10);
+    WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_WDOG), RPI5_PM_PASSWORD | Ticks);
     Value = READ_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTC));
     Value = (Value & RPI5_PM_RSTC_WRCFG_CLR) | RPI5_PM_PASSWORD | RPI5_PM_RSTC_WRCFG_FULL;
     WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTC), Value);
     ARM64_DSB(SY);
+    return TRUE;
+}
+
+static VOID
+HalpRpi5Halt(VOID)
+{
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: halting through the PM watchdog\n");
+    /* Watchdog timeout of 10 ticks (about 150 us), then a full reset. */
+    if (!HalpRpi5ArmHaltWatchdog(10))
+        return;
 
     /* The reset takes effect within microseconds; give it ample time. */
     KeStallExecutionProcessor(100000);
     DPRINT1("[arm64][HAL] Raspberry Pi 5: PM watchdog halt did not take effect\n");
+}
+
+/*
+ * Safety net for a shutdown that hangs after the boot log is closed: the
+ * kernel asks for a halt in Buffer (ULONG seconds); if nothing powers the
+ * board off earlier, the watchdog does.
+ */
+static NTSTATUS
+HalpRpi5SetShutdownWatchdog(
+    _In_ ULONG BufferSize,
+    _In_ PVOID Buffer)
+{
+    ULONG Seconds, Ticks;
+
+    if (BufferSize < sizeof(ULONG) || Buffer == NULL)
+        return STATUS_INFO_LENGTH_MISMATCH;
+    if (HalpRpi5PmBase == NULL)
+        return STATUS_NOT_SUPPORTED;
+
+    Seconds = *(PULONG)Buffer;
+    Ticks = (Seconds >= 15) ? (15UL << 16) : (Seconds << 16);
+    if (Ticks == 0)
+        Ticks = 1UL << 16;
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: shutdown watchdog armed, halt in %lu s unless powered off earlier\n",
+            Ticks >> 16);
+    HalpRpi5ArmHaltWatchdog(Ticks);
+    return STATUS_SUCCESS;
 }
 
 VOID
