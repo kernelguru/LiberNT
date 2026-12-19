@@ -195,9 +195,6 @@ NvmeFindAdapter(_In_ PVOID DeviceExtension,
             CapHigh, CapLow, Device->Version,
             NvmeReadRegister(Device, 0x14), NvmeReadRegister(Device, 0x1c));
     Device->DoorbellStride = 4 << NVME_CAP_HIGH_DSTRD(CapHigh);
-    /* DEBUG LOG BUILD (Pi 5 RP1 test): leave the SSD idle, as before the window fix. */
-    DPRINT1("stornvme: DEBUG test build: not starting the controller\n");
-    return SP_RETURN_NOT_FOUND;
     if (CapLow == 0xFFFFFFFF && CapHigh == 0xFFFFFFFF)
     {
         DPRINT1("stornvme: BAR0 reads all-ones: registers not reachable at this address\n");
