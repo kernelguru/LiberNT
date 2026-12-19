@@ -1665,6 +1665,13 @@ InstallEfiSystemPartition(
         return Status;
     }
 
+    /* Not fatal: the disk still starts on boards whose firmware is elsewhere. */
+    {
+        NTSTATUS RpiStatus = InstallRpiFirmwareFiles(SystemRootPath, SourceRootPath);
+        if (!NT_SUCCESS(RpiStatus))
+            DPRINT1("InstallRpiFirmwareFiles() failed (Status 0x%08lx)\n", RpiStatus);
+    }
+
     if (InstallBcdFromTemplate(SystemRootPath, SourceRootPath, DestinationArcPath, Options,
                                &FirmwareEntry, &Status))
     {

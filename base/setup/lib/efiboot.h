@@ -9,6 +9,13 @@
 
 #define EFI_BOOT_MANAGER_FILE   L"\\EFI\\LiberNT\\Boot\\bootmgfw.efi"
 #define EFI_BOOT_SOURCE_MANAGER L"Windows\\Boot\\EFI\\bootmgfw.efi"
+#define RPI_FIRMWARE_SOURCE_DIR L"Windows\\Boot\\RPI"
+
+NTSTATUS
+NTAPI
+InstallRpiFirmwareFiles(
+    _In_ PCUNICODE_STRING SystemRootPath,
+    _In_ PCUNICODE_STRING SourceRootPath);
 
 VOID
 GetEfiBootManagerSource(

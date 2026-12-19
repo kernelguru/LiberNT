@@ -135,3 +135,119 @@ InstallEfiLoaderFiles(
     DPRINT1("Copy: %S ==> %S\n", SrcPath, DstPath);
     return SetupCopyFile(SrcPath, DstPath, FALSE);
 }
+
+/*
+ * Raspberry Pi boot firmware.
+ *
+ * The Pi's EEPROM bootloader starts from the first FAT partition of the boot
+ * disk and reads config.txt, the UEFI image and the device trees there. On an
+ * SD card the image's boot partition holds them; a disk set up by Setup only
+ * gets an EFI system partition, so the Pi could not start from it. When the
+ * installation source carries the firmware (arm64 builds put it in
+ * Windows\Boot\RPI), it is copied to the root of the EFI system partition,
+ * which is the first partition and FAT32, with overlays\ beside it.
+ */
+static
+NTSTATUS
+CopyFlatDirectory(
+    _In_ PCWSTR SourceDirectory,
+    _In_ PCWSTR TargetDirectory,
+    _In_ BOOLEAN Recurse)
+{
+    union
+    {
+        FILE_DIRECTORY_INFORMATION Info;
+        UCHAR Buffer[sizeof(FILE_DIRECTORY_INFORMATION) + MAX_PATH * sizeof(WCHAR)];
+    } Entry;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE DirectoryHandle;
+    BOOLEAN RestartScan = TRUE;
+    WCHAR FileName[MAX_PATH], SrcPath[MAX_PATH], DstPath[MAX_PATH];
+    NTSTATUS Status, Result = STATUS_SUCCESS;
+
+    Status = SetupCreateDirectory(TargetDirectory);
+    if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_COLLISION)
+        return Status;
+
+    RtlInitUnicodeString(&Name, SourceDirectory);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&DirectoryHandle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &ObjectAttributes,
+                        &IoStatusBlock, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    for (;;)
+    {
+        Status = NtQueryDirectoryFile(DirectoryHandle, NULL, NULL, NULL, &IoStatusBlock,
+                                      &Entry, sizeof(Entry), FileDirectoryInformation,
+                                      TRUE, NULL, RestartScan);
+        if (Status == STATUS_NO_MORE_FILES)
+            break;
+        if (!NT_SUCCESS(Status))
+        {
+            Result = Status;
+            break;
+        }
+        RestartScan = FALSE;
+
+        RtlStringCchCopyNW(FileName, ARRAYSIZE(FileName),
+                           Entry.Info.FileName, Entry.Info.FileNameLength / sizeof(WCHAR));
+        if (!wcscmp(FileName, L".") || !wcscmp(FileName, L".."))
+            continue;
+
+        CombinePaths(SrcPath, ARRAYSIZE(SrcPath), 2, SourceDirectory, FileName);
+        CombinePaths(DstPath, ARRAYSIZE(DstPath), 2, TargetDirectory, FileName);
+        if (Entry.Info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (Recurse)
+            {
+                Status = CopyFlatDirectory(SrcPath, DstPath, FALSE);
+                if (!NT_SUCCESS(Status))
+                    Result = Status;
+            }
+            continue;
+        }
+
+        DPRINT1("Copy: %S ==> %S\n", SrcPath, DstPath);
+        Status = SetupCopyFile(SrcPath, DstPath, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Copying %S failed (Status 0x%08lx)\n", SrcPath, Status);
+            Result = Status;
+        }
+    }
+
+    NtClose(DirectoryHandle);
+    return Result;
+}
+
+NTSTATUS
+NTAPI
+InstallRpiFirmwareFiles(
+    _In_ PCUNICODE_STRING SystemRootPath,
+    _In_ PCUNICODE_STRING SourceRootPath)
+{
+    WCHAR SrcDir[MAX_PATH], SrcConfig[MAX_PATH], DstConfig[MAX_PATH];
+
+    ASSERT(SystemRootPath->Buffer);
+    ASSERT(SourceRootPath->Buffer);
+
+    CombinePaths(SrcDir, ARRAYSIZE(SrcDir), 2, SourceRootPath->Buffer, RPI_FIRMWARE_SOURCE_DIR);
+    CombinePaths(SrcConfig, ARRAYSIZE(SrcConfig), 2, SrcDir, L"config.txt");
+    if (!DoesFileExist(NULL, SrcConfig))
+        return STATUS_SUCCESS;
+
+    /* Another system's Pi firmware on this partition is left alone. */
+    CombinePaths(DstConfig, ARRAYSIZE(DstConfig), 2, SystemRootPath->Buffer, L"config.txt");
+    if (DoesFileExist(NULL, DstConfig) && !AreFilesIdentical(SrcConfig, DstConfig))
+    {
+        DPRINT1("Keep %S, which belongs to another operating system\n", DstConfig);
+        return STATUS_SUCCESS;
+    }
+
+    DPRINT1("Installing the Raspberry Pi boot firmware from %S\n", SrcDir);
+    return CopyFlatDirectory(SrcDir, SystemRootPath->Buffer, TRUE);
+}
