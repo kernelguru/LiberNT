@@ -198,6 +198,20 @@ HalpAcpiWriteEcamBytes(
     physAddr = Allocation->BaseAddress + deviceOffset;
     phys.QuadPart = physAddr & ~((ULONGLONG)PAGE_SIZE - 1);
 
+    /* DEBUG LOG BUILD (Pi 5 RP1): every PCI config write. */
+    {
+        static LONG Budget = 300;
+        ULONG Value = 0;
+
+        if (InterlockedDecrement(&Budget) >= 0)
+        {
+            RtlCopyMemory(&Value, Buffer, Length < sizeof(Value) ? Length : sizeof(Value));
+            DPRINT1("HAL: ECAM write %I64x bus %lu dev %lu fn %lu off %03lx len %lu value %08lx\n",
+                    Allocation->BaseAddress, BusNumber, Slot.u.bits.DeviceNumber,
+                    Slot.u.bits.FunctionNumber, Offset, Length, Value);
+        }
+    }
+
     tempMapping = HalpArchMapConfigSpace(phys);
     if (!tempMapping)
     {

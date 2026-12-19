@@ -14348,6 +14348,12 @@ XHCI_StartController(PVOID MiniPortExtension,
     {
         ULONG CapHeader0 = XHCI_READ_REGISTER_ULONG((volatile ULONG *)Base);
         Extension->CapabilityLength = CapHeader0 & 0xFF;
+        /* DEBUG LOG BUILD (Pi 5 RP1): where the controller is and what it answers. */
+        DPRINT1("usbxhci: DIAG mmio PA %I64x len %lx VA %p cap0 %08lx hcs1 %08lx hcs2 %08lx hcc %08lx\n",
+                UsbPortResources->StartPA, UsbPortResources->IoSpaceLength, Base, CapHeader0,
+                XHCI_READ_REGISTER_ULONG((volatile ULONG *)(Base + 4)),
+                XHCI_READ_REGISTER_ULONG((volatile ULONG *)(Base + 8)),
+                XHCI_READ_REGISTER_ULONG((volatile ULONG *)(Base + 0x10)));
         /* HciVersion occupies bits 31:16 of the first dword (little-endian) */
         Extension->HciVersion = (USHORT)((CapHeader0 >> 16) & 0xFFFF);
     }
