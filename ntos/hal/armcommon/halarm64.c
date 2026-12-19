@@ -7459,8 +7459,9 @@ HalpArm64InitRpi5PowerOff(VOID)
 
 /* Arm a watchdog reset into the firmware's halt state after Ticks (65536 per second). */
 static BOOLEAN
-HalpRpi5ArmHaltWatchdog(
-    _In_ ULONG Ticks)
+HalpRpi5ArmWatchdog(
+    _In_ ULONG Ticks,
+    _In_ BOOLEAN Halt)
 {
     PUCHAR Pm = (PUCHAR)HalpRpi5PmBase;
     ULONG Value;
@@ -7469,8 +7470,9 @@ HalpRpi5ArmHaltWatchdog(
         return FALSE;
 
     ASSERT(Ticks != 0 && Ticks <= RPI5_PM_WDOG_TIME_MAX);
+    /* Partition 63 makes the boot firmware halt; partition 0 is a plain restart. */
     Value = READ_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS));
-    Value = (Value & RPI5_PM_RSTS_PARTITION_CLR) | RPI5_PM_PASSWORD | RPI5_PM_RSTS_HALT;
+    Value = (Value & RPI5_PM_RSTS_PARTITION_CLR) | RPI5_PM_PASSWORD | (Halt ? RPI5_PM_RSTS_HALT : 0);
     WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS), Value);
 
     WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_WDOG), RPI5_PM_PASSWORD | Ticks);
@@ -7486,7 +7488,7 @@ HalpRpi5Halt(VOID)
 {
     DPRINT1("[arm64][HAL] Raspberry Pi 5: halting through the PM watchdog\n");
     /* Watchdog timeout of 10 ticks (about 150 us), then a full reset. */
-    if (!HalpRpi5ArmHaltWatchdog(10))
+    if (!HalpRpi5ArmWatchdog(10, TRUE))
         return;
 
     /* The reset takes effect within microseconds; give it ample time. */
@@ -7505,19 +7507,21 @@ HalpRpi5SetShutdownWatchdog(
     _In_ PVOID Buffer)
 {
     ULONG Seconds, Ticks;
+    BOOLEAN Halt;
 
     if (BufferSize < sizeof(ULONG) || Buffer == NULL)
         return STATUS_INFO_LENGTH_MISMATCH;
     if (HalpRpi5PmBase == NULL)
         return STATUS_NOT_SUPPORTED;
 
-    Seconds = *(PULONG)Buffer;
+    Seconds = ((PULONG)Buffer)[0];
+    Halt = (BufferSize < 2 * sizeof(ULONG)) || ((PULONG)Buffer)[1] != 0;
     Ticks = (Seconds >= 15) ? (15UL << 16) : (Seconds << 16);
     if (Ticks == 0)
         Ticks = 1UL << 16;
-    DPRINT1("[arm64][HAL] Raspberry Pi 5: shutdown watchdog armed, halt in %lu s unless powered off earlier\n",
-            Ticks >> 16);
-    HalpRpi5ArmHaltWatchdog(Ticks);
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: shutdown watchdog armed, %s in %lu s unless done earlier\n",
+            Halt ? "halt" : "restart", Ticks >> 16);
+    HalpRpi5ArmWatchdog(Ticks, Halt);
     return STATUS_SUCCESS;
 }
 

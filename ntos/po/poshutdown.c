@@ -343,18 +343,9 @@ PopGracefulShutdown(
     PopRecordShutdownTime();
     CmShutdownSystem();
 
-    /* DEBUG LOG BUILD (Pi 5): a HAL that can halt the board does so after
-     * 15 s if the rest of the shutdown hangs. Private class, see halarm64.c. */
-    if (PopShutdownAction != PowerActionShutdownReset)
-    {
-        ULONG WatchdogSeconds = 15;
-        HalSetSystemInformation((HAL_SET_INFORMATION_CLASS)0x7F01, sizeof(WatchdogSeconds), &WatchdogSeconds);
-    }
-
-    DPRINT1("Shutdown: closing the boot log\n");
-    KdShutdownBootLog();
-    KdStopPrintWriter();
-
+    /* DEBUG LOG BUILD (Pi 5): the boot log stays open until the file systems
+     * are told to shut down, so the cache, memory manager and volume flush
+     * steps are still recorded. */
     DPRINT1("Shutdown: flushing the cache\n");
     CcShutdownSystem();
     DPRINT1("Shutdown: stopping the memory manager\n");
@@ -362,6 +353,10 @@ PopGracefulShutdown(
 
     DPRINT1("Shutdown: flushing the volumes\n");
     PopFlushVolumes(TRUE);
+
+    DPRINT1("Shutdown: closing the boot log, next: notifying the file systems\n");
+    KdShutdownBootLog();
+    KdStopPrintWriter();
 
     DPRINT1("Shutdown: notifying the file systems\n");
     IoShutdownSystem(1);
@@ -371,6 +366,14 @@ PopGracefulShutdown(
     Action = PopShutdownAction;
     if (Action == PowerActionShutdown && PopShutdownPowerOffPolicy)
         Action = PowerActionShutdownOff;
+
+    /* DEBUG LOG BUILD (Pi 5): from here on a HAL that has a watchdog halts
+     * (or, for a restart, resets) the board after 15 s if the rest hangs.
+     * Private class, see halarm64.c. {seconds, 1 = halt / 0 = reset} */
+    {
+        ULONG Watchdog[2] = { 15, Action == PowerActionShutdownReset ? 0 : 1 };
+        HalSetSystemInformation((HAL_SET_INFORMATION_CLASS)0x7F01, sizeof(Watchdog), Watchdog);
+    }
 
     DPRINT1("Shutdown: powering the devices down for action %d\n", Action);
     PopShutdownSendDevices(Action);
