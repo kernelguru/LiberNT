@@ -4,7 +4,7 @@ name: Pi 5 debug build
 # to resolve the crash addresses of a boot log.
 on:
   push:
-    branches: [pi5-debug, pi5-fix, pi5-hvsdiag, pi5-debuglog, pi5-fix2]
+    branches: [pi5-debug, pi5-fix, pi5-hvsdiag, pi5-debuglog, pi5-fix2, pi5-release]
   workflow_dispatch:
 
 concurrency:
@@ -20,14 +20,14 @@ jobs:
     strategy:
       matrix:
         # pi5-hvsdiag only needs the Mesa-from-source image
-        variant: ${{ (github.ref_name == 'pi5-hvsdiag' || github.ref_name == 'pi5-debuglog' || github.ref_name == 'pi5-fix2') && fromJSON('["gallium"]') || fromJSON('["official", "gallium"]') }}
+        variant: ${{ (github.ref_name == 'pi5-hvsdiag' || github.ref_name == 'pi5-debuglog' || github.ref_name == 'pi5-fix2' || github.ref_name == 'pi5-release') && fromJSON('["gallium"]') || fromJSON('["official", "gallium"]') }}
       fail-fast: false
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      BUILD_TYPE: debug
+      BUILD_TYPE: ${{ github.ref_name == 'pi5-release' && 'release' || 'debug' }}
       LIVE_CD: false
-      CCACHE_KEY: ccache-pi5-${{ matrix.variant }}-
+      CCACHE_KEY: ccache-pi5-${{ github.ref_name == 'pi5-release' && 'release-' || '' }}${{ matrix.variant }}-
     name: arm64 ${{ matrix.variant }}
     steps:
     - name: Free disk space
@@ -189,5 +189,5 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@v7
       with:
-        name: LiberNT-img-arm64-${{ matrix.variant }}
+        name: LiberNT-img-arm64-${{ matrix.variant }}-${{ env.BUILD_TYPE }}
         path: ${{steps.configure.outputs.outdir}}/LiberNT.img
