@@ -2980,6 +2980,8 @@ HalpArm64ConvertCounter(
     return STATUS_SUCCESS;
 }
 
+static VOID HalpArm64InitRpi5PowerOff(VOID);
+
 CODE_SEG("INIT")
 BOOLEAN
 NTAPI
@@ -3122,6 +3124,7 @@ HalInitSystem(
 
         HalpArm64CaptureDeviceTree(LoaderBlock);
         HalpArm64Phase1PlatformInit();
+        HalpArm64InitRpi5PowerOff();
 
         return TRUE;
     }
@@ -7598,6 +7601,90 @@ IoMapTransfer(
     return ReturnAddress;
 }
 
+/*
+ * Raspberry Pi 5 power off.
+ *
+ * The Pi 5 firmware's PSCI SYSTEM_OFF does not power the board down: the CPU
+ * is parked, the power LED stays green and the display keeps the last frame.
+ * Linux halts the board through the BCM2712 PM watchdog instead
+ * (bcm2835_power_off): it stores reset partition 63 in PM_RSTS, which the boot
+ * firmware reads as "halt", and fires a full watchdog reset. The board then
+ * stays in its low-power halt state (red LED) until the power button is
+ * pressed. The PM block is "brcm,bcm2712-pm" at 0x7d200000 in the 0x7c000000
+ * window that the SoC maps at 0x10_7c000000.
+ */
+#define RPI5_PM_PHYSICAL_BASE      0x107D200000ULL
+#define RPI5_PM_RSTC               0x1C
+#define RPI5_PM_RSTS               0x20
+#define RPI5_PM_WDOG               0x24
+#define RPI5_PM_PASSWORD           0x5A000000
+#define RPI5_PM_RSTC_WRCFG_CLR     0xFFFFFFCF
+#define RPI5_PM_RSTC_WRCFG_FULL    0x00000020
+#define RPI5_PM_RSTS_PARTITION_CLR 0xFFFFFAAA
+#define RPI5_PM_RSTS_HALT          0x00000555   /* partition 63 */
+#define RPI5_MADT_SIGNATURE        0x43495041   /* "APIC" */
+#define RPI5_PM_WDOG_TIME_MAX      0x000FFFFF   /* about 16 s */
+
+static volatile ULONG *HalpRpi5PmBase;
+
+static VOID
+HalpArm64InitRpi5PowerOff(VOID)
+{
+    PHYSICAL_ADDRESS Base;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    /* The Pi 5 UEFI firmware publishes its ACPI tables as RPIFDN / RPI5. */
+    if (HaliGetCachedAcpiTable(RPI5_MADT_SIGNATURE, "RPIFDN", "RPI5") == NULL)
+        return;
+
+    Base.QuadPart = (LONGLONG)RPI5_PM_PHYSICAL_BASE;
+    HalpRpi5PmBase = (volatile ULONG *)MmMapIoSpace(Base, PAGE_SIZE, MmNonCached);
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: PM watchdog for power off at %I64x -> %p (RSTC %08lx RSTS %08lx)\n",
+            Base.QuadPart, HalpRpi5PmBase,
+            HalpRpi5PmBase ? READ_REGISTER_ULONG((PULONG)((PUCHAR)HalpRpi5PmBase + RPI5_PM_RSTC)) : 0,
+            HalpRpi5PmBase ? READ_REGISTER_ULONG((PULONG)((PUCHAR)HalpRpi5PmBase + RPI5_PM_RSTS)) : 0);
+}
+
+/* Arm a watchdog reset into the firmware's halt state after Ticks (65536 per second). */
+static BOOLEAN
+HalpRpi5ArmWatchdog(
+    _In_ ULONG Ticks,
+    _In_ BOOLEAN Halt)
+{
+    PUCHAR Pm = (PUCHAR)HalpRpi5PmBase;
+    ULONG Value;
+
+    if (Pm == NULL)
+        return FALSE;
+
+    ASSERT(Ticks != 0 && Ticks <= RPI5_PM_WDOG_TIME_MAX);
+    /* Partition 63 makes the boot firmware halt; partition 0 is a plain restart. */
+    Value = READ_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS));
+    Value = (Value & RPI5_PM_RSTS_PARTITION_CLR) | RPI5_PM_PASSWORD | (Halt ? RPI5_PM_RSTS_HALT : 0);
+    WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTS), Value);
+
+    WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_WDOG), RPI5_PM_PASSWORD | Ticks);
+    Value = READ_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTC));
+    Value = (Value & RPI5_PM_RSTC_WRCFG_CLR) | RPI5_PM_PASSWORD | RPI5_PM_RSTC_WRCFG_FULL;
+    WRITE_REGISTER_ULONG((PULONG)(Pm + RPI5_PM_RSTC), Value);
+    ARM64_DSB(SY);
+    return TRUE;
+}
+
+static VOID
+HalpRpi5Halt(VOID)
+{
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: halting through the PM watchdog\n");
+    /* Watchdog timeout of 10 ticks (about 150 us), then a full reset. */
+    if (!HalpRpi5ArmWatchdog(10, TRUE))
+        return;
+
+    /* The reset takes effect within microseconds; give it ample time. */
+    KeStallExecutionProcessor(100000);
+    DPRINT1("[arm64][HAL] Raspberry Pi 5: PM watchdog halt did not take effect\n");
+}
+
 VOID
 NTAPI
 HalReturnToFirmware(
@@ -7635,6 +7722,7 @@ HalReturnToFirmware(
              * Use PSCI SYSTEM_OFF if available, otherwise just halt.
              */
             DPRINT1("[arm64][HAL] HalReturnToFirmware: HalPowerDownRoutine - powering off\n");
+            HalpRpi5Halt();
             if (HalpArm64PsciInfo.Present)
             {
                 HalpPsciSystemOff();
