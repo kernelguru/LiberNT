@@ -1034,9 +1034,13 @@ HalpSmcccPciAccess(
     if (!Length)
         return TRUE;
 
-    /* The same single-device windows as with MCFG: see halacpi.c. */
-    if ((BusNumber != 0 || Slot.u.bits.DeviceNumber != 0 || Slot.u.bits.FunctionNumber != 0) &&
-        HalpAcpiIsRpi5SingleDeviceEcam())
+    /*
+     * Raspberry Pi 5: through DEN0115 the firmware shows the real hierarchy
+     * (the root port on bus 0, the endpoint behind it on bus 1), but a link
+     * is point to point, so only device 0 exists on any bus. Other device
+     * numbers alias device 0 or RP1 and must read as absent: see halacpi.c.
+     */
+    if (Slot.u.bits.DeviceNumber != 0 && HalpAcpiIsRpi5SingleDeviceEcam())
     {
         if (!Write)
             RtlFillMemory(Buffer, Length, 0xFF);

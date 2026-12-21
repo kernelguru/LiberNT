@@ -199,7 +199,26 @@ Rpi5HvsBuildPlane(
 /* Bring-up diagnostics removed; retained as a no-op so the call sites and the
  * real error prints around them stay intact. */
 /* DIAG (Pi 5 HVS flip failure): print the bring-up diagnostics again. */
-#define RPI5_HVS_DIAG(Dev, ...) ((void)(Dev), DbgPrint(__VA_ARGS__))
+/* Per-flip bring-up diagnostics: they go to the boot log on the boot disk, and
+ * one line per flip slows every screen update down. Off in release builds;
+ * debug builds keep only the first lines. */
+#if DBG
+static LONG Rpi5HvsDiagBudget = 250;
+#define RPI5_HVS_DIAG(Dev, ...) \
+    do { (void)(Dev); \
+         if (InterlockedDecrement(&Rpi5HvsDiagBudget) >= 0) \
+             DbgPrint(__VA_ARGS__); } while (0)
+#else
+/* Unevaluated, so the arguments still count as used under -Werror. */
+#define RPI5_HVS_DIAG(Dev, ...) ((void)(Dev), (void)sizeof(DbgPrint(__VA_ARGS__)))
+#endif
+
+/* Real failures: always logged, but not more than 50 times. */
+static LONG Rpi5HvsErrBudget = 50;
+#define RPI5_HVS_ERR(Dev, ...) \
+    do { (void)(Dev); \
+         if (InterlockedDecrement(&Rpi5HvsErrBudget) >= 0) \
+             DbgPrint(__VA_ARGS__); } while (0)
 
 BOOLEAN
 Rpi5HvsColdStartChannel(
@@ -328,7 +347,7 @@ Rpi5HvsSelectHead(
     Control = READ_REGISTER_ULONG((PULONG)((PUCHAR)HvsBase + RPI5_HVS_REG_CONTROL));
     if (!(Control & RPI5_HVS_CONTROL_HVS_EN))
     {
-        RPI5_HVS_DIAG(DeviceExtension,
+        RPI5_HVS_ERR(DeviceExtension,
                       "RPI5VC4: HVS disabled (CTRL=%08lx)\n", Control);
         { RPI5_HVS_TRACE_FAIL(); return FALSE; }
     }
@@ -440,7 +459,11 @@ Rpi5HvsTraceDump(
     _In_ PCSTR Tag,
     _In_ ULONG Head)
 {
-    static LONG Budget = 400;
+#if DBG
+    static LONG Budget = 60;
+#else
+    static LONG Budget = 0;
+#endif
     volatile ULONG *Dl = (volatile ULONG *)((PUCHAR)HvsBase + RPI5_HVS_DLIST_OFFSET);
     ULONG W[20], k, Words = Rpi5HvsGetDlistDwords(HvsBase);
 
@@ -1057,7 +1080,7 @@ Rpi5HvsFlipScanoutUnlocked(
     Ctl0 = READ_REGISTER_ULONG((PULONG)&Dlist[Head + 0]);
     if (!(Ctl0 & RPI5_HVS_CTL0_VALID))
     {
-        RPI5_HVS_DIAG(DeviceExtension,
+        RPI5_HVS_ERR(DeviceExtension,
                       "RPI5VC4: flip: head %lu CTL0=%08lx not VALID\n",
                       Head, Ctl0);
         { RPI5_HVS_TRACE_FAIL(); goto FlipFailed; }
@@ -1068,7 +1091,7 @@ Rpi5HvsFlipScanoutUnlocked(
     if (((Ptr0 & 0xff) != (ULONG)((CurrentPhys >> 32) & 0xff)) ||
         Ptr1 != (ULONG)(CurrentPhys & 0xffffffff))
     {
-        RPI5_HVS_DIAG(DeviceExtension,
+        RPI5_HVS_ERR(DeviceExtension,
                       "RPI5VC4: flip: head %lu scans %02lx:%08lx, expected "
                       "%02lx:%08lx (target %02lx:%08lx)\n",
                       Head, Ptr0 & 0xff, Ptr1,
