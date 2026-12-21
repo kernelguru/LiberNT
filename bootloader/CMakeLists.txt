@@ -43,6 +43,24 @@ function(bootloader_efi_application _target _entry)
         set_subsystem(${_target} EFI_APPLICATION)
     elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
         target_link_options(${_target} PRIVATE -Wl,/driver)
+        # Firmware tells which OS boots by the loader's CodeView record: the
+        # Raspberry Pi 5 UEFI picks its Windows-compatible PCIe mode (MCFG)
+        # only when the PDB name names winload. Debug builds write that record
+        # for every module; keep it for the loaders in release builds too.
+        if(CMAKE_BUILD_TYPE STREQUAL "Release")
+            # Same options as debug builds: -debug:symtab keeps the COFF
+            # symbol table that writing a PDB would otherwise drop.
+            target_link_options(${_target} PRIVATE
+                -Wl,--pdb= -Wl,-Xlink=/pdbaltpath:%_PDB% -Wl,-Xlink=-debug:symtab)
+            # The boot manager refuses a loader whose checksum does not match.
+            # (32-bit ARM rewrites the image afterwards with native-armefi.)
+            if(NOT ARCH STREQUAL "arm")
+                add_custom_command(TARGET ${_target} POST_BUILD
+                    COMMAND native-pefixup --checksum $<TARGET_FILE:${_target}>)
+                set_property(TARGET ${_target} APPEND PROPERTY LINK_DEPENDS
+                    $<TARGET_PROPERTY:native-pefixup,IMPORTED_LOCATION>)
+            endif()
+        endif()
         if(ARCH STREQUAL "arm64")
             target_link_options(${_target} PRIVATE
                 -Wl,--subsystem,efi_application:6.00
