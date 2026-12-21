@@ -677,6 +677,8 @@ HalpArm64ResolvePciSegment(
     return Root->Segment;
 }
 
+static BOOLEAN HalpSmcccPciAvailable(VOID);
+
 BOOLEAN
 NTAPI
 HalpArm64HasPciConfigSpaceBackend(
@@ -698,6 +700,11 @@ HalpArm64HasPciConfigSpaceBackend(
     }
 
     if (HalpAcpiMcfgAllocations && HalpAcpiMcfgAllocationCount)
+    {
+        return TRUE;
+    }
+
+    if (HalpSmcccPciAvailable())
     {
         return TRUE;
     }
@@ -909,6 +916,167 @@ HalpArm64AccessPciRootConfigSpace(
     return HalpArm64AccessPciConfigByAddress(Write, Address, Buffer, Length);
 }
 
+/*
+ * Arm DEN0115 "PCI Configuration Space Access Firmware Interface": SMCCC
+ * calls through which the firmware reads and writes configuration space for
+ * the OS. Firmware that does not describe its configuration windows in MCFG
+ * can offer this instead; the Raspberry Pi 5 UEFI does so when its ECAM
+ * compatibility setting is DEN0115, or Auto picks it.
+ */
+#define HALP_SMCCC_PCI_VERSION      0x84000130ULL
+#define HALP_SMCCC_PCI_FEATURES     0x84000131ULL
+#define HALP_SMCCC_PCI_READ         0x84000132ULL
+#define HALP_SMCCC_PCI_WRITE        0x84000133ULL
+#define HALP_SMCCC_PCI_SUCCESS      0
+
+static
+LONG
+HalpSmcccPciCall(
+    _In_ ULONGLONG FunctionId,
+    _In_ ULONGLONG Arg0,
+    _In_ ULONGLONG Arg1,
+    _In_ ULONGLONG Arg2,
+    _In_ ULONGLONG Arg3,
+    _Out_opt_ PULONGLONG Result1)
+{
+#if defined(_M_ARM64) && (defined(__clang__) || defined(__GNUC__))
+    register ULONGLONG x0 __asm__("x0") = FunctionId;
+    register ULONGLONG x1 __asm__("x1") = Arg0;
+    register ULONGLONG x2 __asm__("x2") = Arg1;
+    register ULONGLONG x3 __asm__("x3") = Arg2;
+    register ULONGLONG x4 __asm__("x4") = Arg3;
+
+    if (HalpArm64PsciInfo.UseHvc)
+    {
+        __asm__ __volatile__("hvc #0"
+                             : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4)
+                             :
+                             : "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                               "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+    }
+    else
+    {
+        __asm__ __volatile__("smc #0"
+                             : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4)
+                             :
+                             : "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                               "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+    }
+    if (Result1)
+        *Result1 = x1;
+    return (LONG)x0;
+#else
+    UNREFERENCED_PARAMETER(FunctionId);
+    UNREFERENCED_PARAMETER(Arg0);
+    UNREFERENCED_PARAMETER(Arg1);
+    UNREFERENCED_PARAMETER(Arg2);
+    UNREFERENCED_PARAMETER(Arg3);
+    if (Result1)
+        *Result1 = 0;
+    return -1; /* NOT_SUPPORTED */
+#endif
+}
+
+static
+BOOLEAN
+HalpSmcccPciAvailable(VOID)
+{
+    static LONG State; /* 0 unknown, 1 no, 2 yes */
+    LONG Current = ReadAcquire(&State);
+    LONG Version;
+
+    if (Current != 0)
+        return Current == 2;
+
+    /* The conduit comes from the FADT; ask again once it is known. */
+    if (!HalpArm64PsciInfo.Present)
+        return FALSE;
+
+    Current = 1;
+    Version = HalpSmcccPciCall(HALP_SMCCC_PCI_VERSION, 0, 0, 0, 0, NULL);
+    if (Version >= 0x10000 &&
+        HalpSmcccPciCall(HALP_SMCCC_PCI_FEATURES, HALP_SMCCC_PCI_READ, 0, 0, 0, NULL) == HALP_SMCCC_PCI_SUCCESS &&
+        HalpSmcccPciCall(HALP_SMCCC_PCI_FEATURES, HALP_SMCCC_PCI_WRITE, 0, 0, 0, NULL) == HALP_SMCCC_PCI_SUCCESS)
+    {
+        Current = 2;
+    }
+    WriteRelease(&State, Current);
+
+    if (Current == 2)
+        DPRINT1("HAL: no MCFG; PCI configuration space through the DEN0115 firmware interface, version %lu.%lu\n",
+                (ULONG)Version >> 16, (ULONG)Version & 0xFFFF);
+    else
+        DPRINT1("HAL: no MCFG and no DEN0115 firmware interface (version 0x%lx)\n", (ULONG)Version);
+    return Current == 2;
+}
+
+static
+BOOLEAN
+HalpSmcccPciAccess(
+    _In_ BOOLEAN Write,
+    _In_ USHORT Segment,
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PUCHAR Bytes = Buffer;
+    ULONG Sbdf;
+    ULONG Done;
+
+    if (!HalpSmcccPciAvailable())
+        return FALSE;
+    if (Segment == HALP_ACPI_SEGMENT_ANY)
+        Segment = HalpArm64ResolvePciSegment((UCHAR)BusNumber);
+    if (BusNumber > 0xFF || Offset >= 0x1000 || (ULONGLONG)Offset + Length > 0x1000)
+        return FALSE;
+    if (!Length)
+        return TRUE;
+
+    /* The same single-device windows as with MCFG: see halacpi.c. */
+    if ((BusNumber != 0 || Slot.u.bits.DeviceNumber != 0 || Slot.u.bits.FunctionNumber != 0) &&
+        HalpAcpiIsRpi5SingleDeviceEcam())
+    {
+        if (!Write)
+            RtlFillMemory(Buffer, Length, 0xFF);
+        return TRUE;
+    }
+
+    Sbdf = ((ULONG)Segment << 16) | (BusNumber << 8) |
+           (Slot.u.bits.DeviceNumber << 3) | Slot.u.bits.FunctionNumber;
+
+    for (Done = 0; Done < Length;)
+    {
+        ULONG Size;
+        ULONG Pos = Offset + Done;
+        ULONGLONG Value = 0;
+        LONG Status;
+
+        if (!(Pos & 3) && Length - Done >= 4)
+            Size = 4;
+        else if (!(Pos & 1) && Length - Done >= 2)
+            Size = 2;
+        else
+            Size = 1;
+
+        if (Write)
+        {
+            RtlCopyMemory(&Value, Bytes + Done, Size);
+            Status = HalpSmcccPciCall(HALP_SMCCC_PCI_WRITE, Sbdf, Pos, Size, Value, NULL);
+        }
+        else
+        {
+            Status = HalpSmcccPciCall(HALP_SMCCC_PCI_READ, Sbdf, Pos, Size, 0, &Value);
+            if (Status != HALP_SMCCC_PCI_SUCCESS)
+                Value = ~0ULL; /* No device: reads float high. */
+            RtlCopyMemory(Bytes + Done, &Value, Size);
+        }
+        Done += Size;
+    }
+    return TRUE;
+}
+
 BOOLEAN
 NTAPI
 HalpArm64AccessPciConfigSpace(
@@ -943,6 +1111,13 @@ HalpArm64AccessPciConfigSpace(
                                           Buffer,
                                           Offset,
                                           Length))
+    {
+        return TRUE;
+    }
+
+    /* Without MCFG, firmware may serve configuration space itself (DEN0115) */
+    if ((!HalpAcpiMcfgAllocations || !HalpAcpiMcfgAllocationCount) &&
+        HalpSmcccPciAccess(Write, Segment, BusNumber, Slot, Buffer, Offset, Length))
     {
         return TRUE;
     }

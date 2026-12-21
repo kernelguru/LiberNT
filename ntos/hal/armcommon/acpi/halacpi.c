@@ -1050,7 +1050,7 @@ HalpAcpiFindMcfgAllocation(
  */
 #define HALP_RPI5_MADT_SIGNATURE 0x43495041 /* "APIC" */
 
-static BOOLEAN
+BOOLEAN
 HalpAcpiIsRpi5SingleDeviceEcam(VOID)
 {
     static LONG State; /* 0 unknown, 1 no, 2 yes */
