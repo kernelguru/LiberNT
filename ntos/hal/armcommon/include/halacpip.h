@@ -71,6 +71,10 @@ extern ULONG HalpPmTimerMask;
 #define HALP_ACPI_ECAM_COVERAGE_RANGE_OVERRUN     0x00000040L
 #define HALP_ACPI_ECAM_COVERAGE_ZERO_LENGTH       0x00000080L
 
+/* Raspberry Pi 5: each PCIe config window holds only bus 0 device 0 function 0 */
+BOOLEAN
+HalpAcpiIsRpi5SingleDeviceEcam(VOID);
+
 BOOLEAN
 NTAPI
 HalpAcpiAccessConfigEcam(

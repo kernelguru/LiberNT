@@ -1025,6 +1025,33 @@ HalpAcpiFindMcfgAllocation(
     _In_ UCHAR BusNumber
     );
 
+/*
+ * Raspberry Pi 5 UEFI: each PCIe controller's MCFG window is the controller's
+ * single-function configuration window, not ECAM. Only bus 0 device 0
+ * function 0 -- the endpoint -- is behind it; "device N" at base + N * 32 KB
+ * is the next block of SoC registers. Device 1 of the PCIe1 window is the
+ * PCIe2 controller and device 2 is RP1's configuration space, so probing and
+ * resource assignment there move RP1's BARs and take USB and Ethernet away.
+ * Linux treats this controller the same way: only device 0 on the root bus.
+ */
+#define HALP_RPI5_MADT_SIGNATURE 0x43495041 /* "APIC" */
+
+BOOLEAN
+HalpAcpiIsRpi5SingleDeviceEcam(VOID)
+{
+    static LONG State; /* 0 unknown, 1 no, 2 yes */
+    LONG Current = ReadAcquire(&State);
+
+    if (Current == 0)
+    {
+        Current = HaliGetCachedAcpiTable(HALP_RPI5_MADT_SIGNATURE, "RPIFDN", "RPI5") ? 2 : 1;
+        WriteRelease(&State, Current);
+        if (Current == 2)
+            DPRINT1("HAL: Raspberry Pi 5: PCIe config windows hold only bus 0 device 0 function 0\n");
+    }
+    return Current == 2;
+}
+
 BOOLEAN
 NTAPI
 HalpAcpiAccessConfigEcam(
@@ -1040,6 +1067,15 @@ HalpAcpiAccessConfigEcam(
     ULONGLONG BusCount;
     ULONGLONG WindowLength;
     ULONGLONG AccessOffset;
+
+    if ((BusNumber != 0 || Slot.u.bits.DeviceNumber != 0 || Slot.u.bits.FunctionNumber != 0) &&
+        HalpAcpiIsRpi5SingleDeviceEcam())
+    {
+        /* No device there: reads float high, writes go nowhere. */
+        if (!Write && Buffer && Length)
+            RtlFillMemory(Buffer, Length, 0xFF);
+        return TRUE;
+    }
 
     if (!HalpAcpiMcfgAllocations || !HalpAcpiMcfgAllocationCount)
     {
