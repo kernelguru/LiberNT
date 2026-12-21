@@ -164,6 +164,51 @@ AcpiPciRootSetTranslation(
     Window->TranslationType = TranslationType;
 }
 
+/*
+ * One root memory window per translation.  A host bridge may decode two
+ * memory ranges with different CPU-to-bus offsets (the Raspberry Pi 5 PCIe
+ * port: bus 0xc0000000 at CPU 0x1b00000000, and an identity-mapped 64-bit
+ * range at 0x1800000000).  Merging them into one window keeps only the last
+ * offset and moves the first range onto RAM, so a range whose offset differs
+ * from the window it would join goes into the other memory window instead.
+ */
+static
+VOID
+AcpiPciRootAddMemoryRange(
+    _Inout_ PHAL_ACPI_PCI_ROOT_INFO RootInfo,
+    _In_ BOOLEAN Prefetchable,
+    _In_ ULONGLONG Minimum,
+    _In_ ULONGLONG Maximum,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Translation)
+{
+    PHAL_ACPI_PCI_WINDOW Primary, Other, Window;
+
+    Primary = Prefetchable ? &RootInfo->PrefetchWindow : &RootInfo->MemoryWindow;
+    Other = Prefetchable ? &RootInfo->MemoryWindow : &RootInfo->PrefetchWindow;
+
+    if (!Primary->Present || Primary->Translation == Translation)
+        Window = Primary;
+    else if (!Other->Present || Other->Translation == Translation)
+        Window = Other;
+    else
+    {
+        DPRINT1("ACPI: PCI root seg %lu: no window left for memory 0x%I64x-0x%I64x translation 0x%I64x\n",
+                RootInfo->Segment, Minimum, Maximum, Translation);
+        return;
+    }
+
+    if (Window != Primary)
+    {
+        DPRINT1("ACPI: PCI root seg %lu: memory 0x%I64x-0x%I64x (translation 0x%I64x) kept apart from 0x%I64x-0x%I64x (translation 0x%I64x)\n",
+                RootInfo->Segment, Minimum, Maximum, Translation,
+                Primary->Base, Primary->Limit, Primary->Translation);
+    }
+
+    AcpiPciRootAccumulateAddress(Window, Minimum, Maximum, Length);
+    AcpiPciRootSetTranslation(Window, Translation, 0);
+}
+
 static
 VOID
 AcpiPciRootInitContext(
@@ -455,26 +500,12 @@ AcpiPciRootProcessResource(
                     break;
 
                 case ACPI_MEMORY_RANGE:
-                    if (Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY)
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->PrefetchWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->PrefetchWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
-                    else
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->MemoryWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->MemoryWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
+                    AcpiPciRootAddMemoryRange(RootInfo,
+                                              Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY,
+                                              Addr->Address.Minimum,
+                                              Addr->Address.Maximum,
+                                              Addr->Address.AddressLength,
+                                              Addr->Address.TranslationOffset);
                     break;
 
                 case ACPI_IO_RANGE:
@@ -509,26 +540,12 @@ AcpiPciRootProcessResource(
                     break;
 
                 case ACPI_MEMORY_RANGE:
-                    if (Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY)
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->PrefetchWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->PrefetchWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
-                    else
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->MemoryWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->MemoryWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
+                    AcpiPciRootAddMemoryRange(RootInfo,
+                                              Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY,
+                                              Addr->Address.Minimum,
+                                              Addr->Address.Maximum,
+                                              Addr->Address.AddressLength,
+                                              Addr->Address.TranslationOffset);
                     break;
 
                 case ACPI_IO_RANGE:
@@ -563,26 +580,12 @@ AcpiPciRootProcessResource(
                     break;
 
                 case ACPI_MEMORY_RANGE:
-                    if (Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY)
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->PrefetchWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->PrefetchWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
-                    else
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->MemoryWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->MemoryWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
+                    AcpiPciRootAddMemoryRange(RootInfo,
+                                              Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY,
+                                              Addr->Address.Minimum,
+                                              Addr->Address.Maximum,
+                                              Addr->Address.AddressLength,
+                                              Addr->Address.TranslationOffset);
                     break;
 
                 case ACPI_IO_RANGE:
@@ -617,26 +620,12 @@ AcpiPciRootProcessResource(
                     break;
 
                 case ACPI_MEMORY_RANGE:
-                    if (Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY)
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->PrefetchWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->PrefetchWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
-                    else
-                    {
-                        AcpiPciRootAccumulateAddress(&RootInfo->MemoryWindow,
-                                                     Addr->Address.Minimum,
-                                                     Addr->Address.Maximum,
-                                                     Addr->Address.AddressLength);
-                        AcpiPciRootSetTranslation(&RootInfo->MemoryWindow,
-                                                  Addr->Address.TranslationOffset,
-                                                  0);
-                    }
+                    AcpiPciRootAddMemoryRange(RootInfo,
+                                              Addr->Info.Mem.Caching == ACPI_PREFETCHABLE_MEMORY,
+                                              Addr->Address.Minimum,
+                                              Addr->Address.Maximum,
+                                              Addr->Address.AddressLength,
+                                              Addr->Address.TranslationOffset);
                     break;
 
                 case ACPI_IO_RANGE:
